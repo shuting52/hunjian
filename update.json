@@ -1,11 +1,12 @@
 {
-  "latest_version": "5.77",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.77/ai-batch-editor-v5.77-windows-desktop.zip",
+  "latest_version": "5.78",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.78/ai-batch-editor-v5.78-windows-desktop.zip",
   "changelog": [
-    "修复成片价格句无真金额：含金额的长价格句不再被时长否决",
-    "「价格太香」等弱价格词不再冒充强价格，尾区必须带真金额或走补句",
-    "质检新增尾区无金额检查，中文数字金额（十九块九）可识别"
+    "界面升级：动漫卡通皮肤动态呈现，新软件图标",
+    "立即更新改软件内下载：进度条下载、自动解压覆盖重启，不再跳网页",
+    "新增功能：静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片",
+    "修复替换插入副视频传不下去、生成数量被忽略等问题"
   ],
   "force_update": false,
-  "min_supported_version": "5.76"
+  "min_supported_version": "5.77"
 }
