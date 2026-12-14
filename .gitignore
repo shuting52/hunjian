@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+cache/
+tmp/
+outputs/
+python/
+ffmpeg/
+asr/
+imports/
+core2_logs/
