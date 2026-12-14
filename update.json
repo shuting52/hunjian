@@ -1,14 +1,14 @@
 {
-  "latest_version": "5.88",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.88/ai-batch-editor-v5.88-setup.exe",
+  "latest_version": "5.89",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.89/ai-batch-editor-v5.89-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.88/ai-batch-editor-v5.88-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.88/ai-batch-editor-v5.88-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.88/ai-batch-editor-v5.88-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.89/ai-batch-editor-v5.89-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.89/ai-batch-editor-v5.89-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.89/ai-batch-editor-v5.89-setup.exe"
   ],
   "changelog": [
-    "修复皮肤黑底，液态玻璃生效"
+    "安装器自动关旧版，D盘可覆盖安装"
   ],
   "force_update": false,
-  "min_supported_version": "5.87"
+  "min_supported_version": "5.88"
 }
