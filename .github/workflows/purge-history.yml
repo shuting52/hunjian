@@ -1,6 +1,6 @@
 name: purge-history
-# 一次性清理：从全部 git 历史中抹除私钥等敏感文件，重写后强推 main 并重建标签。
-# 历史里已无目标文件时直接跳过，不重复重写。
+# 一次性清理：从全部 git 历史抹除卡密后台/服务端代码，重写后强推 main 并重建全部标签。
+# 保留 license_core.py（软件端验卡代码）。历史里已无目标路径时直接跳过。
 on:
   workflow_dispatch:
   push:
@@ -19,40 +19,41 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Rewrite history without sensitive files
+      - name: Rewrite history without card-key code
         run: |
           set -euo pipefail
           git fetch --tags origin
-          TARGETS="card-admin/card-admin/card-admin/private_key.json card-admin/card-admin/card-admin/server_config.json"
+          TARGETS="card-admin license-server .github/workflows/admin-exe.yml"
           FOUND=0
           for p in $TARGETS; do
             if [ -n "$(git log --all --oneline -- "$p")" ]; then FOUND=1; echo "found in history: $p"; fi
           done
           if [ "$FOUND" = "0" ]; then echo "already clean, skip"; exit 0; fi
-          # 记录旧标签指向，重写后按 commit-map 找回对应新提交
-          git rev-parse v5.76 > /tmp/tag-v576-old.txt || true
-          git rev-parse v5.77 > /tmp/tag-v577-old.txt || true
+          # 记录全部标签旧指向，重写后按 commit-map 重建
+          git tag > /tmp/tags.txt
+          for tg in $(cat /tmp/tags.txt); do git rev-parse "$tg^{commit}" > "/tmp/tag-$tg-old.txt" || true; done
           pip install --quiet git-filter-repo
           git filter-repo --force \
             --invert-paths \
-            --path card-admin/card-admin/card-admin/private_key.json \
-            --path card-admin/card-admin/card-admin/server_config.json
+            --path card-admin \
+            --path license-server \
+            --path .github/workflows/admin-exe.yml
           # 校验：全部引用历史里不应再有目标文件
           for p in $TARGETS; do
             if [ -n "$(git log --all --oneline -- "$p")" ]; then echo "STILL PRESENT: $p"; exit 1; fi
           done
           echo "history clean"
-          # 按映射重建标签
-          for pair in "v5.76 /tmp/tag-v576-old.txt" "v5.77 /tmp/tag-v577-old.txt"; do
-            set -- $pair; TAG=$1; FILE=$2
+          # 按映射重建全部标签（Release 附件挂在标签上，附件本身不受影响）
+          for tg in $(cat /tmp/tags.txt); do
+            FILE="/tmp/tag-$tg-old.txt"
             if [ -s "$FILE" ]; then
               OLD=$(cat "$FILE")
               NEW=$(awk -v o="$OLD" '$1==o{print $2}' .git/filter-repo/commit-map)
-              if [ -n "$NEW" ]; then git tag -f "$TAG" "$NEW"; echo "$TAG -> $NEW"; fi
+              if [ -n "$NEW" ]; then git tag -f "$tg" "$NEW"; echo "$tg -> $NEW"; fi
             fi
           done
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/shuting52/hunjian.git"
           git push --force origin HEAD:main
-          git push --force origin refs/tags/v5.76 refs/tags/v5.77
+          git push --force origin --tags
           echo "force push done"
           git log --oneline -5
