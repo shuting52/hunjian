@@ -7,11 +7,11 @@ on:
       version:
         description: "新版本号，如 5.77"
         required: true
-        default: "5.78"
+        default: "5.79"
       prev_version:
         description: "上一版版本号（取其完整安装包做底包），如 5.76"
         required: true
-        default: "5.77"
+        default: "5.78"
   push:
     branches: [main]
     paths: [".github/workflows/release.yml"]
@@ -22,8 +22,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '5.78' }}
-      PREV: ${{ inputs.prev_version || '5.77' }}
+      VERSION: ${{ inputs.version || '5.79' }}
+      PREV: ${{ inputs.prev_version || '5.78' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +39,8 @@ jobs:
               "latest_version": version,
               "download_url": f"https://github.com/shuting52/hunjian/releases/download/v{version}/ai-batch-editor-v{version}-windows-desktop.zip",
               "changelog": [
-                  "界面升级：动漫卡通皮肤动态呈现，新软件图标",
-                  "立即更新改软件内下载：进度条下载、自动解压覆盖重启，不再跳网页",
-                  "新增功能：静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片",
-                  "修复替换插入副视频传不下去、生成数量被忽略等问题",
+                  "卡密到期时间与剩余天数在主界面显示",
+                  "卡密系统服务端与后台升级（禁用/续期/删除/强制解绑）",
               ],
               "force_update": False,
               "min_supported_version": prev,
@@ -51,6 +49,7 @@ jobs:
               "ai-batch-editor-portable/core2.py": pathlib.Path("core2.py").read_bytes(),
               "ai-batch-editor-portable/app.py": pathlib.Path("app.py").read_bytes(),
               "ai-batch-editor-portable/gui.py": pathlib.Path("gui.py").read_bytes(),
+              "ai-batch-editor-portable/license_core.py": pathlib.Path("license_core.py").read_bytes(),
               "ai-batch-editor-portable/assets/app_icon.png": pathlib.Path("assets/app_icon.png").read_bytes(),
               "ai-batch-editor-portable/assets/app_icon.ico": pathlib.Path("assets/app_icon.ico").read_bytes(),
               "ai-batch-editor-portable/version.py": pathlib.Path("version.py").read_bytes(),
@@ -78,7 +77,7 @@ jobs:
       - name: Create or update release
         run: |
           set -euo pipefail
-          NOTES="界面升级：动漫卡通皮肤动态呈现，新软件图标；立即更新改软件内下载进度条、自动解压覆盖重启；新增静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片；修复替换插入副视频传不下去等问题。"
+          NOTES="卡密到期时间与剩余天数在主界面显示；卡密系统服务端 v1.5 与后台 v1.4 升级（禁用/续期/删除/强制解绑/健康检查）。"
           ASSET="/tmp/pkg/ai-batch-editor-v${VERSION}-windows-desktop.zip"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$ASSET" --clobber
