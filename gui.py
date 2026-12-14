@@ -905,9 +905,9 @@ class Main(QMainWindow):
         go.clicked.connect(self.start_export); self.go_btn = go
         stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
         unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind)
-        self.lic_label = QLabel("卡密到期：" + (check_license() if False else ""))
+        self.lic_label = QLabel(self._lic_text())
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
-        vb = QVBoxLayout(); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb)
+        vb = QVBoxLayout(); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label)
         ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); vb.addWidget(ob2)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
@@ -936,6 +936,16 @@ class Main(QMainWindow):
             SimpleMixDialog(self, title=name, preset=mix_cards[name]).exec(); return
         ModuleDialog(self, name, kind, value).exec()
 
+    def _lic_text(self):
+        try:
+            exp = load_state().get("expires", "")
+            ts = _exp_ts(exp)
+            if ts > time.time():
+                days = int((ts - time.time()) // 86400)
+                return f"卡密到期：{exp}（剩{days}天）" if days >= 1 else f"卡密到期：{exp}（今天到期）"
+            return "卡密到期：" + (str(exp) if exp else "未登录")
+        except Exception:
+            return "卡密到期："
     def device_unbind(self):
         f = lic_file(); key = f.read_text(encoding="utf-8").strip() if f.exists() else ""
         if not key:
@@ -1126,7 +1136,7 @@ def check_license():
         if "连接不上" in str(info):
             off = _offline_ok()
             if off: return off
-        msg = str(info)
+        msg = str(info.get("error") or info) if isinstance(info, dict) else str(info)
     dlg = ActivationDialog(msg)
     if dlg.exec() == QDialog.Accepted:
         ok, info = license_core.check_key(lic_file().read_text(encoding="utf-8").strip())
