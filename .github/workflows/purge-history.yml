@@ -1,0 +1,58 @@
+name: purge-history
+# 一次性清理：从全部 git 历史中抹除私钥等敏感文件，重写后强推 main 并重建标签。
+# 历史里已无目标文件时直接跳过，不重复重写。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/purge-history.yml"]
+permissions:
+  contents: write
+concurrency: purge-history
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rewrite history without sensitive files
+        run: |
+          set -euo pipefail
+          git fetch --tags origin
+          TARGETS="card-admin/card-admin/card-admin/private_key.json card-admin/card-admin/card-admin/server_config.json"
+          FOUND=0
+          for p in $TARGETS; do
+            if [ -n "$(git log --all --oneline -- "$p")" ]; then FOUND=1; echo "found in history: $p"; fi
+          done
+          if [ "$FOUND" = "0" ]; then echo "already clean, skip"; exit 0; fi
+          # 记录旧标签指向，重写后按 commit-map 找回对应新提交
+          git rev-parse v5.76 > /tmp/tag-v576-old.txt || true
+          git rev-parse v5.77 > /tmp/tag-v577-old.txt || true
+          pip install --quiet git-filter-repo
+          git filter-repo --force \
+            --invert-paths \
+            --path card-admin/card-admin/card-admin/private_key.json \
+            --path card-admin/card-admin/card-admin/server_config.json
+          # 校验：全部引用历史里不应再有目标文件
+          for p in $TARGETS; do
+            if [ -n "$(git log --all --oneline -- "$p")" ]; then echo "STILL PRESENT: $p"; exit 1; fi
+          done
+          echo "history clean"
+          # 按映射重建标签
+          for pair in "v5.76 /tmp/tag-v576-old.txt" "v5.77 /tmp/tag-v577-old.txt"; do
+            set -- $pair; TAG=$1; FILE=$2
+            if [ -s "$FILE" ]; then
+              OLD=$(cat "$FILE")
+              NEW=$(awk -v o="$OLD" '$1==o{print $2}' .git/filter-repo/commit-map)
+              if [ -n "$NEW" ]; then git tag -f "$TAG" "$NEW"; echo "$TAG -> $NEW"; fi
+            fi
+          done
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/shuting52/hunjian.git"
+          git push --force origin HEAD:main
+          git push --force origin refs/tags/v5.76 refs/tags/v5.77
+          echo "force push done"
+          git log --oneline -5
