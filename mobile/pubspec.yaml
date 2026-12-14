@@ -1,0 +1,32 @@
+name: hunjian_mobile
+description: "AI批量混剪手机端：多素材整句混剪出片（安卓/iOS一套代码）"
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.4.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # 视频处理：FFmpegKit 现行维护 fork（Full GPL，内部自用；对外分发需遵守 GPL）
+  ffmpeg_kit_flutter_new: ^5.0.0
+  # 端侧语音转写：whisper.cpp，tiny 模型首次使用下载（约75MB，不进仓库）
+  whisper_ggml: ^2.14.1
+  file_picker: ^8.0.0
+  gal: ^2.3.0
+  path_provider: ^2.1.0
+  shared_preferences: ^2.3.0
+  device_info_plus: ^11.0.0
+  crypto: ^3.0.0
+  http: ^1.2.0
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,7 @@
+{
+  "latest_version": "0.1",
+  "download_url": "https://github.com/shuting52/hunjian/releases/latest",
+  "changelog": ["手机端首版：多素材整句混剪、价格尾区、结尾促单、自己的字幕，导出到相册"],
+  "force_update": false,
+  "min_supported_version": "0.1"
+}

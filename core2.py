@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""新核心 v5.75：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
+"""新核心 v5.76：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
 
 链路：入池体检+整句打标 -> 定角度选段（三分区节奏）-> 音画同点切组装
 -> 渲染后转写成片自检 -> 不过自动重拼 -> 补救链保证出片+质检报告明说。
@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.75c"
+CORE_VERSION = "5.76c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
@@ -41,7 +41,7 @@ CTA_STRONG = ["下单", "拍下", "点开", "点下方", "带走", "入手", "�
 # v5.74把"链接没几单"判成促单放行，用户实测2条结尾无促单。
 ACTION_CTA = ["下单", "拍下", "直接拍", "赶紧拍", "快拍", "拍几", "多拍", "拍就行",
               "点开链接", "点链接", "点下方", "点开", "带走", "带回家", "入手",
-              "购买", "囤", "去抢", "快抢", "领券", "领优惠", "冲"]
+              "购买", "囤", "去抢", "快抢", "领券", "领优惠", "赶紧冲", "冲鸭"]
 EVIDENCE_WORDS = ["实测", "测试", "演示", "对比", "看看效果", "打开看看", "试一下",
                   "试给你看", "亲测", "用了一年", "用了半年", "回购", "检测",
                   "报告", "认证", "专利", "证明", "实验", "倒水", "摔", "砸",
@@ -163,10 +163,98 @@ def has_strong_cta(text):
         return True
     return any(w in t for w in CTA_STRONG)
 
+
+# v5.76：价格邻近词与促单动作句一律只许尾区（性价比中段、拍几单后接卖点教训）
+PRICE_NEIGHBOR = ["性价比", "价位", "划算", "便宜", "太香", "福利", "优惠", "包邮",
+                  "运费险", "赠品", "限时", "活动价", "补贴", "到手", "什么价"]
+# 同义簇：同簇紧邻/多次出现算重复（颜值配色簇、尾段卖点组复读教训）
+SYN_CLUSTERS = {
+    "外观颜值": ["颜值", "配色", "好看", "颜色", "高级感", "质感", "耐看"],
+    "芯片协议": ["全协议", "智能芯片", "温控芯片", "芯片"],
+    "接口耐用": ["接口加固", "加固接口", "万次对折", "千次弯折", "抗弯折", "弯折测试"],
+    "线材规格": ["2米", "两米", "加长加粗", "编织线材", "加粗编织"],
+    "自动断电": ["自动断电", "充满自动", "满电自动", "涓流"],
+    "发热": ["发热", "发烫", "不烫", "不发热"],
+}
+def clusters_of(text):
+    t = _norm(text or "")
+    return {k for k, ws in SYN_CLUSTERS.items() if any(w in t for w in ws)}
+def clauses_of(text):
+    parts = re.split(r"[，。；;、：:！？!?]", _norm(text or ""))
+    return [_clean(x) for x in parts if len(_clean(x)) >= 3]
+def contains_price_cta(text):
+    t = _norm(text or "")
+    return has_price(t) or has_action_cta(t) or any(w in t for w in PRICE_NEIGHBOR)
+def fragment_sentence(s):
+    """碎片/切字句（v5.76）：接头就开裂/接口做工/随便扭/留下不一样/
+    不会发热发 这类无完整主谓或词被切一半的，不入池、不当钩子。"""
+    t = _clean(_norm(s)).strip("，。、：:；;。！？!?")
+    if len(t) < 4:
+        return True
+    if re.search(r"(热|烫|凉|冷)发$", t) or re.search(r"不会发$", t):
+        return True  # 发烫/发热被切掉尾字
+    if t.endswith(("做工", "系列", "价位", "颜值", "配色", "外观", "材质", "功能", "模式")) and len(t) <= 10:
+        return True  # 名词短语收尾、无谓语
+    if re.match(r"^(和|跟|与).{0,6}(一样|不同|差不多)$", t):
+        return True
+    if re.match(r"^(随便|任意).{1,3}$", t):
+        return True
+    if "时候" in t and len(t) < 15:
+        return True  # 时候分句单独成段听感半截
+    if len(t) < 7 and not (has_action_cta(t) or has_price(t)):
+        return True  # 过短独立句多为碎片（促单/价格短句除外）
+    pred = ("是", "有", "能", "会", "可以", "不会", "不用", "直接", "就", "都", "还",
+            "更", "很", "太", "不", "没", "让", "给", "把", "被", "来", "去", "到",
+            "用", "充", "玩", "好", "香", "值", "稳", "快", "久", "大", "小", "多",
+            "少", "强", "轻", "薄", "耐", "防", "抗", "值得", "适合", "支持", "激活")
+    if len(t) <= 10 and not any(w in t for w in pred) \
+            and not (has_action_cta(t) or has_price(t)) \
+            and not any(w in t for w in HOOK_WORDS) \
+            and not (len(t) >= 9 and any(any(w in t for w in ws) for ws in TOPIC_WORDS.values())):
+        return True
+    return False
+def is_hook_sentence(text, hook_val=0):
+    """钩子判定收紧（v5.76）：卖点罗列/碎片拼接/价格促单不算钩子。"""
+    t = _norm(text or "")
+    core = _clean(t).strip("，。、：:；;。！？!?")
+    if len(core) < 7 or fragment_sentence(t) or contains_price_cta(t):
+        return False
+    if _clean(t).startswith(PRONOUN_START) or dangling_condition(t):
+        return False
+    if not sentence_complete(t):
+        return False
+    cls = clauses_of(t)
+    topic_hits = sum(1 for ws in TOPIC_WORDS.values() if any(w in t for w in ws))
+    strong = ("？" in t or "?" in t or any(w in t for w in HOOK_WORDS)
+              or any(w in t for w in AUDIENCE_WORDS))
+    pain_directed = (any(w in t for w in PAIN_WORDS)
+                     and any(w in t for w in ("你", "家里", "经常", "总是", "每次", "别", "不要", "为什么", "是不是", "还在")))
+    if len(cls) >= 3 and topic_hits >= 3 and not strong:
+        return False  # 多分句卖点罗列起头
+    return bool((strong or pain_directed) and hook_val >= 24)
+STRONG_PRICE_WORDS = ["价格", "什么价", "价位", "到手", "性价比", "划算", "便宜", "太香", "优惠", "券后", "活动价", "原价", "现价"]
+def has_strong_price(text):
+    """强价格句：有金额或明确价格词。还送/包邮/赠品等弱词不算价格句
+    （v5.76验收：还送保护套冒充价格句，成片无真价格）。"""
+    t = _norm(text or "")
+    return bool(PRICE_NUM_RE.search(t)) or any(w in t for w in STRONG_PRICE_WORDS)
+def pure_tail_unit(u):
+    """尾区单元纯度：价格/促单子句之后不能再接卖点子句；
+    卖点子句在价格之前可容忍（全滤掉会导致成片无价格句，v5.76验收实测）。"""
+    if u.dur > 6.5:
+        return False
+    seen_pc = False
+    for c in clauses_of(u.text):
+        if contains_price_cta(c):
+            seen_pc = True
+        elif seen_pc and len(c) >= 6 and is_selling_sentence(c):
+            return False
+    return True
+
 def sentence_complete(s):
     """整句完整度（全篇口径）：句首碎词/句尾未完成/重复词/否定残缺都算半截。"""
     t = _clean(_norm(s))
-    if len(t) < 4:
+    if len(t) < 4 or fragment_sentence(s):
         return False
     core = t.rstrip("，。、：:；;。！？!?")
     if not core:
@@ -179,7 +267,7 @@ def sentence_complete(s):
         return False
     if core.endswith("的") and "是" in core:
         pass  # 是…的 结构完整
-    elif core.endswith(("好看", "耐看", "难看", "好用", "耐用", "值得买", "备用", "试试", "看看", "冲", "囤", "走", "好", "行", "对", "香", "值", "绝", "棒", "强", "快", "久", "稳", "轻", "薄", "大", "小", "多", "少")):
+    elif core.endswith(("好看", "耐看", "难看", "好用", "耐用", "值得买", "备用", "试试", "看看", "冲", "囤", "走", "好", "行", "对", "香", "值", "绝", "棒", "强", "快", "久", "稳", "轻", "薄", "大", "小", "多", "少", "需要", "不要", "想要")):
         pass
     elif core.endswith(INCOMPLETE_END):
         return False
@@ -406,7 +494,7 @@ def _units_from_tokens(path, toks, tss, ivs, dur, opts):
     merged_raw = []
     for ctoks, ctss in raw:
         prev_text = "".join(merged_raw[-1][0]) if merged_raw else ""
-        if merged_raw and (dangling_condition(prev_text)
+        if merged_raw and (dangling_condition(prev_text) or fragment_sentence(prev_text)
                            or prev_text.rstrip().endswith(("，", "、", "：", ":", "时候"))):
             pt, ps = merged_raw[-1]
             merged_raw[-1] = (pt + ctoks, ps + ctss)
@@ -420,7 +508,7 @@ def _units_from_tokens(path, toks, tss, ivs, dur, opts):
         # 但整句完整优先于时长——拆不出完整分句就整句保留。
         pieces = [(ctoks, ctss)]
         span = ctss[-1] - ctss[0] if len(ctss) > 1 else 0
-        if span > dur_max * 1.9:
+        if span > dur_max * 1.4:
             clauses = []; c2 = []; t2 = []
             for tok, ts in zip(ctoks, ctss):
                 c2.append(tok); t2.append(ts)
@@ -566,10 +654,21 @@ def _build_pool_uncached(items, opts, progress=None):
             ss = split_sentences(u.text)
             seen_price = False; bad = False
             for s in ss:
-                if has_price(s):
+                if contains_price_cta(s):
                     seen_price = True
                 elif seen_price and is_selling_sentence(s):
                     bad = True
+            # 子句级混杂：价格/促单子句后接卖点子句的长单元整段弃
+            _seen_pc = False
+            for _c in clauses_of(u.text):
+                if contains_price_cta(_c):
+                    _seen_pc = True
+                elif _seen_pc and len(_c) >= 6 and is_selling_sentence(_c):
+                    bad = True
+            if fragment_sentence(u.text):
+                bad = True
+            if u.dur > 8.5:
+                bad = True  # 超长合并单元（整段intro）不入池，防整组复读/结构失控
             _t = u.text.rstrip()
             if bad or not all(sentence_complete(s) for s in ss if _clean(s)) \
                     or _t.endswith(("，", "、", "：", ":", "时候", "的时候")):
@@ -703,7 +802,10 @@ def gen_price_cta_texts(opts, pool_main, audience):
     notes = []
     if price:
         ptxt = price if PRICE_NUM_RE.search(price) else f"{price}元"
-        price_text = f"今天下单到手只要{ptxt}，点开链接就能拍。"
+        _cn = {"0": "零", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五",
+               "6": "六", "7": "七", "8": "八", "9": "九", ".": "点"}
+        ptxt = "".join(_cn.get(ch, ch) for ch in ptxt)
+        price_text = f"今天下单，到手价只要{ptxt}，点开链接就能拍。"
     else:
         price_text = "今天这个价格真的很划算，点开链接看看就知道了。"
         notes.append("未填写产品价格，补句未写具体数字（不编价格）；建议在界面填写价格")
@@ -796,6 +898,19 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         for t in used_texts:
             if text_sim(u.text, t) >= sim_thr or common_substr_len(u.text, t) >= sub_thr:
                 return False
+        # 子句级复用拦截：尾段整组复读正文卖点子句（v5.75五条全犯）
+        used_clauses = [c for t in used_texts for c in clauses_of(t) if len(c) >= 5]
+        for c in clauses_of(u.text):
+            if len(c) < 5:
+                continue
+            for uc in used_clauses:
+                if text_sim(c, uc) >= 0.62 or common_substr_len(c, uc) >= 5:
+                    return False
+        # 同义簇上限：外观颜值簇最多2次、其余簇最多3次
+        for cl in clusters_of(u.text):
+            cnt = sum(1 for t in used_texts if cl in clusters_of(t))
+            if cnt >= (2 if cl == "外观颜值" else 3):
+                return False
         return True
 
     def take(u):
@@ -813,8 +928,8 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
             s += 8
         s -= used_texts.count(u.text) * 40
         # 批内新鲜度：用得越少越优先（真差异）
-        s -= batch_state["unit_use"].get(u.key(), 0) * 9
-        s -= batch_state["text_use"].get(_clean(u.text)[:16], 0) * 12
+        s -= batch_state["unit_use"].get(u.key(), 0) * 16
+        s -= batch_state["text_use"].get(_clean(u.text)[:16], 0) * 20
         # 相邻反差：话题/槽位变化加分，同话题连排扣分
         if prev is not None:
             if u.topics and prev.topics and not (u.topics & prev.topics):
@@ -825,6 +940,8 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
                 s += 3
             if _boundary_dup(prev.text, u.text):
                 s -= 60
+            if clusters_of(u.text) & clusters_of(prev.text):
+                s -= 45  # 同义簇紧邻重复扣分
         if u.pronoun and prev is None:
             s -= 100
         if u.boundary == "silence":
@@ -841,7 +958,7 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
             for u in (pool if pool is not None else pool_main):
                 if not fresh(u):
                     continue
-                if exclude_price and u.slot in ("price", "cta"):
+                if exclude_price and (u.slot in ("price", "cta") or contains_price_cta(u.text)):
                     continue
                 if prev is None and (u.pronoun or u.slot == "price"):
                     continue
@@ -866,7 +983,7 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         return None
 
     # ---- 尾区先定：价格+促单（回答为什么买/为什么今天买）----
-    price_cands = [u for u in pool_main if u.slot == "price" and fresh(u)]
+    price_cands = [u for u in pool_main if has_strong_price(u.text) and fresh(u) and pure_tail_unit(u)]
     def _price_rank(u):
         if PRICE_NUM_RE.search(u.text):
             strong = 0  # 带具体金额最优先
@@ -877,7 +994,7 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         return (strong, batch_state["unit_use"].get(u.key(), 0), -u.dur)
     price_cands.sort(key=_price_rank)
     price_u = next((u for u in price_cands[:12] if ensure_verified(u)), None)
-    cta_cands = [u for u in pool_main if u.slot == "cta" and has_action_cta(u.text) and fresh(u)
+    cta_cands = [u for u in pool_main if has_action_cta(u.text) and fresh(u) and pure_tail_unit(u)
                  and (price_u is None or (u.key() != price_u.key()
                       and text_sim(u.text, price_u.text) < 0.60
                       and common_substr_len(u.text, price_u.text) < 7))]
@@ -889,6 +1006,13 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
     cta_u = None
     if cta_cands:
         cta_u = next((u for u in cta_cands[:12] if ensure_verified(u)), None)
+    # 尾区堆叠上限：价格+促单合计约<=8.5秒（v5.75尾区13-17秒太臃肿）
+    if price_u is not None and cta_u is not None and price_u.dur + cta_u.dur > 8.5:
+        if has_action_cta(price_u.text):
+            cta_u = None
+        else:
+            shorter = [u for u in cta_cands if u.dur <= 8.5 - price_u.dur and ensure_verified(u)]
+            cta_u = shorter[0] if shorter else cta_u
     # 价格句兼促单也另加促单收尾：结尾必须是完整促单句，不能停在价格上
     tail = [u for u in (price_u, cta_u) if u is not None]
     tail_dur = sum(u.dur for u in tail)
@@ -909,23 +1033,21 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         notes.append("price_hook_angle")
     else:
         def _hook_ok(u):
-            if u.pronoun or dangling_condition(u.text) or not sentence_complete(u.text):
-                return False
-            if u.dur > 6.5:
-                return False
-            # 纯卖点罗列不算钩子：须有提问/痛点/点名人群/钩子词之一
-            t = u.text
-            return (u.slot in ("hook", "pain") or "？" in t or "?" in t
-                    or any(w in t for w in HOOK_WORDS)
-                    or any(w in t for w in AUDIENCE_WORDS)
-                    or any(w in t for w in PAIN_WORDS))
-        hook_cands = [u for u in pool_main if fresh(u) and _hook_ok(u) and u.hook >= 24]
+            return u.dur <= 6.5 and is_hook_sentence(u.text, u.hook)
+        hook_cands = [u for u in pool_main if fresh(u) and _hook_ok(u)]
         hook_cands.sort(key=lambda u: (batch_state["hook_use"].get(_clean(u.text)[:14], 0),
                                        -u.hook + max(0, u.dur - 3.5) * 4))
         if hook_cands:
             fresh_hooks = [u for u in hook_cands
                            if batch_state["hook_use"].get(_clean(u.text)[:14], 0) == 0]
-            hook_u = next((u for u in (fresh_hooks or hook_cands)[:5] if ensure_verified(u)), None)
+            if fresh_hooks:
+                hook_u = next((u for u in fresh_hooks[:8] if ensure_verified(u)), None)
+                if hook_u is None:
+                    notes.append("missing_hook")
+            elif batch_state["hook_use"]:
+                notes.append("missing_hook")  # 钩子池用完走TTS，不批内复用
+            else:
+                hook_u = next((u for u in hook_cands[:8] if ensure_verified(u)), None)
     if hook_u is None:
         notes.append("missing_hook")
     else:
@@ -949,7 +1071,7 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         # 话题覆盖奖励在score外补：新话题优先已由反差项体现
         if pos + u.dur > body_target + 2.0 and pos >= body_target - 4.0:
             # 找更短的收尾候选
-            shorts = [c for c in pool_main if fresh(c) and c.slot != "price"
+            shorts = [c for c in pool_main if fresh(c) and not contains_price_cta(c.text)
                       and pos + c.dur <= body_target + 1.0]
             if shorts:
                 shorts.sort(key=lambda c: score(c, want, prev), reverse=True)
@@ -974,14 +1096,14 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
             if u is None:
                 break
             if hi and total() + u.dur > hi:
-                shorts = [c for c in pool_main if fresh(c) and c.slot != "price"
+                shorts = [c for c in pool_main if fresh(c) and not contains_price_cta(c.text)
                           and total() + c.dur <= hi]
                 if not shorts:
                     break
                 u = min(shorts, key=lambda c: c.dur)
             take(u)
     seq_full = seq + tail
-    info = {"angle": angle_name, "notes": notes,
+    info = {"angle": angle_name, "notes": notes, "tail_count": len(tail),
             "topics": sorted(set().union(*[u.topics for u in seq_full]) if seq_full else set()),
             "planned_dur": round(sum(u.dur for u in seq_full) + 0.18 * max(0, len(seq_full) - 1), 2),
             "hook_text": seq_full[0].text if seq_full else ""}
@@ -1085,7 +1207,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
             gap = GAP if k < len(units) - 1 else 0.0
             seg_dur = eff + gap
             eff_durs.append(seg_dur)
-            if fx["fx_sfx"] and unit is not None and unit.slot in ("hook", "price"):
+            if fx["fx_sfx"] and unit is not None and (k == 0 or unit.slot in ("hook", "price", "cta")):
                 sfx_points.append((sum(eff_durs[:-1]), "whoosh" if unit.slot == "hook" else "pop"))
             sw, sh = info.get("width") or 0, info.get("height") or 0
             same_aspect = sw and sh and abs(sw / sh - w / h) < 0.02
@@ -1104,24 +1226,34 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
             vf = base_vf
             # 画面推近：正文段放大12%后缓慢横移（推近感），方向逐段交替
             if fx["fx_zoom"] and unit is not None and unit.slot in ("selling", "evidence", "pain", "other"):
-                zw, zh = int(w * 1.12) // 2 * 2, int(h * 1.12) // 2 * 2
+                zw, zh = int(w * 1.18) // 2 * 2, int(h * 1.18) // 2 * 2
                 direction = 1 if k % 2 == 0 else -1
                 x0 = 0.5 - 0.22 * direction; x1 = 0.5 + 0.22 * direction
                 vf += (f",scale={zw}:{zh},crop={w}:{h}:"
                        f"x='(in_w-out_w)*({x0:.2f}+({x1 - x0:.2f})*min(t/{max(eff,0.5):.2f}\\,1))':"
                        f"y='(in_h-out_h)/2'")
             # 画中画特写：证据段右上角叠同段中心特写（克制，不遮主体下半部）
-            if fx["fx_pip"] and unit is not None and unit.slot == "evidence":
+            if fx["fx_pip"] and unit is not None and (unit.slot == "evidence"
+                    or (unit.slot == "selling" and k % 5 == 3)):
                 pw = int(w * 0.34) // 2 * 2; ph = int(pw * h / w) // 2 * 2
                 vf += (f",split[main][pip];[pip]crop=iw*0.62:ih*0.62:(iw-iw*0.62)/2:(ih-ih*0.62)/2,"
                        f"scale={pw}:{ph},pad={pw+6}:{ph+6}:3:3:white[pipb];"
                        f"[main][pipb]overlay={w-pw-18}:18")
-            # 贴纸：钩子/实测/价格/促单段左上角小徽标
-            if fx["fx_sticker"] and unit is not None and unit.slot in _STICKER_TEXT:
+            # 贴纸：按位置触发（不只绑槽位，v5.75抽帧35帧未见贴纸）：
+            # 开头/价格/促单必贴，正文每4段轮贴
+            _stk = None
+            if unit is not None:
+                if k == 0:
+                    _stk = "注意看"
+                elif unit.slot in _STICKER_TEXT:
+                    _stk = _STICKER_TEXT[unit.slot]
+                elif k % 4 == 2:
+                    _stk = ("实测", "划算", "注意看")[(k // 4) % 3]
+            if fx["fx_sticker"] and _stk:
                 tf = segdir / f"stk_{k}.txt"
-                tf.write_text(_STICKER_TEXT[unit.slot], encoding="utf-8")
+                tf.write_text(_stk, encoding="utf-8")
                 vf += (f",drawtext=fontfile='{_ff_escape_path(font)}':textfile='{_ff_escape_path(tf)}':"
-                       f"fontsize={max(20, int(w*0.045))}:fontcolor=white:borderw=2:bordercolor=black@0.6:"
+                       f"fontsize={max(24, int(w*0.055))}:fontcolor=white:borderw=2:bordercolor=black@0.6:"
                        f"box=1:boxcolor=0xE63B2E@0.85:boxborderw=10:x=18:y=18")
             # 自己的字幕：整句文本分块轮显，底部居中，描边醒目
             if fx["fx_subtitle"] and unit is not None:
@@ -1129,8 +1261,9 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
                     tf = segdir / f"sub_{k}_{ci}.txt"
                     tf.write_text(part, encoding="utf-8")
                     vf += (f",drawtext=fontfile='{_ff_escape_path(font)}':textfile='{_ff_escape_path(tf)}':"
-                           f"fontsize={max(24, int(w*0.052))}:fontcolor=white:borderw=3:bordercolor=black@0.85:"
-                           f"x=(w-text_w)/2:y=h-text_h-{int(h*0.10)}:"
+                           f"fontsize={max(24, int(w*0.052))}:fontcolor=0xFFE45C:borderw=3:bordercolor=black@0.85:"
+                           f"box=1:boxcolor=black@0.45:boxborderw=8:"
+                           f"x=(w-text_w)/2:y={int(h*0.72)}:"
                            f"enable='between(t\\,{cs:.2f}\\,{ce:.2f})'")
             if speed != 1.0:
                 vf += f",setpts=PTS/{speed}"
@@ -1293,12 +1426,41 @@ def qc_output(path, opts, core_range=None, seq=None, cut_times=None):
             for s in split_sentences(st):
                 if _clean(s) and not sentence_complete(s):
                     problems.append(f"半截话：「{s.strip()}」")
-        # 条内重复（句级相似度+长公共子串，v5.74阈值0.75太松）
+        # 条内重复（句级+子句级，含尾区复用正文）
         for i in range(len(seq_texts)):
             for j in range(i + 1, len(seq_texts)):
                 if text_sim(seq_texts[i], seq_texts[j]) >= 0.60 or \
                         common_substr_len(seq_texts[i], seq_texts[j]) >= 6:
                     problems.append(f"条内重复句：「{seq_texts[i]}」≈「{seq_texts[j]}」")
+                for ci in clauses_of(seq_texts[i]):
+                    if len(ci) < 5:
+                        continue
+                    for cj in clauses_of(seq_texts[j]):
+                        if len(cj) >= 5 and (text_sim(ci, cj) >= 0.62
+                                             or common_substr_len(ci, cj) >= 5):
+                            problems.append(f"条内重复子句：「{ci}」≈「{cj}」")
+        # 同义簇紧邻重复
+        for i in range(len(seq_texts) - 1):
+            inter = clusters_of(seq_texts[i]) & clusters_of(seq_texts[i+1])
+            if "外观颜值" in inter:
+                problems.append(f"颜值配色簇紧邻重复：「{seq_texts[i]}」/「{seq_texts[i+1]}」")
+        # 碎片句
+        for st in seq_texts:
+            if fragment_sentence(st):
+                problems.append(f"碎片句：「{st}」")
+        # 价格/促单只许尾区（尾区=末尾累计<=10秒的价格促单单元）
+        _tail_dur = 0.0; _tail_start = len(seq)
+        for i in range(len(seq) - 1, -1, -1):
+            if contains_price_cta(seq[i].text) and _tail_dur + seq[i].dur <= 10.0:
+                _tail_dur += seq[i].dur; _tail_start = i
+            else:
+                break
+        for i, u in enumerate(seq):
+            if i < _tail_start and contains_price_cta(u.text):
+                problems.append(f"价格/促单句跑中段：「{u.text}」")
+                break
+        if _tail_dur > 10.0:
+            problems.append(f"尾区堆叠过长：{_tail_dur:.1f}秒")
         # 钩子完整：完整句、非价格、非代词开头、非条件悬空、非纯卖点罗列
         first_u = seq[0]; first = seq_texts[0]
         if has_price(first):
@@ -1307,10 +1469,10 @@ def qc_output(path, opts, core_range=None, seq=None, cut_times=None):
             problems.append(f"钩子代词开头无指代：「{first}」")
         if dangling_condition(first) or not sentence_complete(first):
             problems.append(f"钩子不完整：「{first}」")
-        if first_u.slot == "selling" and first_u.hook < 24:
-            problems.append(f"开头是卖点罗列不是钩子：「{first}」")
+        if not is_hook_sentence(first, first_u.hook):
+            problems.append(f"开头不是完整钩子：「{first}」")
         # 价格位置按计划位置判（TTS补句也在seq里，不靠转写token时间猜）
-        price_idx = [i for i, u in enumerate(seq) if u.slot == "price" or has_price(u.text)]
+        price_idx = [i for i, u in enumerate(seq) if has_strong_price(u.text)]
         if not price_idx:
             problems.append("无价格句")
         else:
@@ -1478,33 +1640,40 @@ def batch_mix2(items, opts):
                 if "missing_price" in notes:
                     pu = make_tts_unit(ptxt, pool_main, rng, opts, f"price{n}")
                     if pu is not None:
-                        seq = seq + [pu]; notes.append("补救：TTS生成价格+促单句")
+                        seq = seq + [pu]; info["tail_count"] = info.get("tail_count", 0) + 1
+                        notes.append("补救：TTS生成价格+促单句")
                     else:
                         notes.append("补救失败：TTS不可用，价格句缺失（请填价格或补素材）")
                 elif "missing_cta" in notes:
                     cu = make_tts_unit(ctxt, pool_main, rng, opts, f"cta{n}")
                     if cu is not None:
-                        seq = seq + [cu]; notes.append("补救：TTS生成促单句")
+                        seq = seq + [cu]; info["tail_count"] = info.get("tail_count", 0) + 1
+                        notes.append("补救：TTS生成促单句")
                     else:
                         notes.append("补救失败：TTS不可用，促单句缺失")
             planned = sum(u.dur for u in seq)
             if lo and planned + intro_dur + outro_dur < lo:
                 def _repeat_of(u):
-                    cu = _clean(u.text).strip("，。、：:；;。！？!?")
                     for s in seq:
                         if u.key() == s.key() or text_sim(u.text, s.text) >= 0.60:
                             return True
                         if common_substr_len(u.text, s.text) >= 6:
                             return True
+                        for ci in clauses_of(u.text):
+                            if len(ci) >= 5 and any(len(cj) >= 5 and
+                                    (text_sim(ci, cj) >= 0.62 or common_substr_len(ci, cj) >= 5)
+                                    for cj in clauses_of(s.text)):
+                                return True
                     return False
                 _extra_cands = [u for u in pool_main if u.slot in ("selling", "evidence", "other", "pain")
+                                and not contains_price_cta(u.text) and not fragment_sentence(u.text)
                                 and u.key() not in blacklist and not _repeat_of(u)]
                 _extra_cands.sort(key=lambda u: batch_state["unit_use"].get(u.key(), 0))
                 for u in _extra_cands:
                     if planned + intro_dur + outro_dur >= lo:
                         break
                     if ensure_verified(u):
-                        seq.insert(max(1, len(seq) - 2), u); planned += u.dur
+                        seq.insert(max(1, len(seq) - info.get('tail_count', 2)), u); planned += u.dur
                         notes.append("补救：未用卖点句补时长")
                 # 时长补救：卖点复述TTS -> dup同义句 -> 条内复用（标注）
                 for txt in gen_selling_texts(opts, pool_main):
@@ -1512,31 +1681,36 @@ def batch_mix2(items, opts):
                         break
                     tu = make_tts_unit(txt, pool_main, rng, opts, f"sell{n}")
                     if tu is not None:
-                        seq.insert(max(1, len(seq) - 2), tu); planned += tu.dur
+                        seq.insert(max(1, len(seq) - info.get('tail_count', 2)), tu); planned += tu.dur
                         notes.append("补救：TTS卖点复述补时长")
                 if planned + intro_dur + outro_dur < lo:
                     dups = [u for u in all_units if u.source_kind == "dup" and u.key() not in blacklist
-                            and u.slot in ("selling", "evidence")
+                            and u.slot in ("selling", "evidence") and not contains_price_cta(u.text)
+                            and not fragment_sentence(u.text)
                             and all(u.key() != s.key() and text_sim(u.text, s.text) < 0.60
                                     and common_substr_len(u.text, s.text) < 6 for s in seq)]
                     rng.shuffle(dups)
                     for u in dups:
                         if planned + intro_dur + outro_dur >= lo:
                             break
-                        seq.insert(max(1, len(seq) - 2), u); planned += u.dur
+                        seq.insert(max(1, len(seq) - info.get('tail_count', 2)), u); planned += u.dur
                         notes.append("补救：同义句补时长")
-                if planned + intro_dur + outro_dur < lo and seq:
-                    body = [u for u in seq if u.slot in ("selling", "evidence")]
-                    rng.shuffle(body)
-                    _reused_keys = set()
-                    for u in body:
-                        if u.key() in _reused_keys:
-                            continue
-                        _reused_keys.add(u.key())
+                if planned + intro_dur + outro_dur < lo:
+                    # 不再条内复用整句（v5.75尾段整组复读主因之一）：
+                    # 多生成几句TTS复述补时长，实在不够宁可短、质检明说
+                    for txt in ("细节都摆在这里了，好不好用你自己判断。",
+                                "该说的都说清楚了，剩下的就看你需不需要。",
+                                "这几点都记住了，选的时候就不容易踩坑。",
+                                "用过的人都说好，你也可以试试看。"):
                         if planned + intro_dur + outro_dur >= lo:
                             break
-                        seq.insert(max(1, len(seq) - 2), u); planned += u.dur
-                        notes.append("补救：条内复用整句补时长（素材池总时长不足，建议补素材）")
+                        if any(text_sim(txt, s.text) >= 0.6 for s in seq):
+                            continue
+                        tu = make_tts_unit(txt, pool_main, rng, opts, f"sellx{n}")
+                        if tu is not None:
+                            seq.insert(max(1, len(seq) - info.get('tail_count', 2)), tu)
+                            planned += tu.dur
+                            notes.append("补救：TTS复述补时长（不条内复用）")
             final = TMP / f"core2_try_{stamp}_{n+1:02d}_a{attempt}.mp4"
             attempt_files.append(final)
             _out, eff_durs = render_seq(seq, opts, final, intro=intro, outro=outro, rng=rng)
@@ -1574,6 +1748,8 @@ def batch_mix2(items, opts):
                 best = cand
             if not qc["problems"]:
                 break
+            if attempt >= 1 and all("批内相似度" in x for x in qc["problems"]):
+                break  # 只剩批内相似度（小池必然）不再空转重拼，问题照样记录
             # 重拼：拉黑问题相关单元（半截/重复涉及的源句），换种子再组
             for p in qc["problems"]:
                 m = re.search(r"「(.+?)」", p)
