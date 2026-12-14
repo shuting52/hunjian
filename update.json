@@ -1,14 +1,14 @@
 {
-  "latest_version": "5.86",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.86/ai-batch-editor-v5.86-setup.exe",
+  "latest_version": "5.87",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.87/ai-batch-editor-v5.87-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.86/ai-batch-editor-v5.86-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.86/ai-batch-editor-v5.86-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.86/ai-batch-editor-v5.86-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.87/ai-batch-editor-v5.87-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.87/ai-batch-editor-v5.87-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.87/ai-batch-editor-v5.87-setup.exe"
   ],
   "changelog": [
-    "更新下载多源加速，自动测速选最快源"
+    "更新下载支持国内分片源"
   ],
   "force_update": false,
-  "min_supported_version": "5.85"
+  "min_supported_version": "5.86"
 }
