@@ -8,3 +8,11 @@ ffmpeg/
 asr/
 imports/
 core2_logs/
+# 敏感文件：密钥/卡密数据绝不进仓库
+private_key.json
+generated_keys.json
+licenses.json
+server_config.json
+.env
+*.pem
+*.key
