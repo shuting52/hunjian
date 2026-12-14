@@ -1,12 +1,11 @@
 {
-  "latest_version": "5.76",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.76/ai-batch-editor-v5.76-windows-desktop.zip",
+  "latest_version": "5.77",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.77/ai-batch-editor-v5.77-windows-desktop.zip",
   "changelog": [
-    "尾段不再整组复用正文卖点，子句级去重+同义簇拦截",
-    "碎片句/切字句不入池，钩子判定收紧",
-    "价格邻近词与促单只许尾区，尾区堆叠上限",
-    "二创贴纸/画中画按位置触发，字幕避开原字幕区"
+    "修复成片价格句无真金额：含金额的长价格句不再被时长否决",
+    "「价格太香」等弱价格词不再冒充强价格，尾区必须带真金额或走补句",
+    "质检新增尾区无金额检查，中文数字金额（十九块九）可识别"
   ],
   "force_update": false,
-  "min_supported_version": "5.75"
+  "min_supported_version": "5.76"
 }
