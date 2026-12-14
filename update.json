@@ -1,11 +1,11 @@
 {
-  "latest_version": "5.75",
+  "latest_version": "5.76",
   "download_url": "https://github.com/shuting52/hunjian/releases/latest",
   "changelog": [
-    "切点残字根因修复，段间呼吸间隙",
-    "条内去重、钩子完整校验、结尾必须有促单动作句",
-    "二创处理开关：贴纸/特效声/变速/画面推近/画中画/自己的字幕",
-    "成品文件夹只留最终成片，帧率统一30fps"
+    "尾段不再整组复用正文卖点，子句级去重+同义簇拦截",
+    "碎片句/切字句不入池，钩子判定收紧",
+    "价格邻近词与促单只许尾区，尾区堆叠上限",
+    "二创贴纸/画中画按位置触发，字幕避开原字幕区"
   ],
   "force_update": false,
   "min_supported_version": "5.75"
