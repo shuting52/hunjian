@@ -570,35 +570,63 @@ class UpdateWorker(QThread):
 
 
 # ---------------- 软件内更新下载（不跳网页） ----------------
-def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=262144):
-    """流式下载到 dest；progress_cb(done_bytes, total_bytes, speed_bps)。
-    取消时抛 InterruptedError 并删半成品；失败抛异常由调用方转中文提示。"""
+def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=262144, max_retries=12):
+    """流式下载到 dest，断点续传+自动重试（GitHub 大包在国内常断流）。
+    已下的 .part 保留，失败后带 Range 续传；progress_cb(done, total, speed)。
+    取消抛 InterruptedError（保留 .part 下次续传）；重试耗尽抛 IOError。"""
     dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": f"hunjian/{APP_VERSION} updater"})
-    done = 0; start = time.time(); last_emit = 0.0
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp, open(tmp, "wb") as f:
-            total = int(resp.headers.get("Content-Length") or 0)
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError("已取消下载")
-                buf = resp.read(chunk)
-                if not buf:
-                    break
-                f.write(buf); done += len(buf)
-                now = time.time()
-                if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
-                    last_emit = now
-                    progress_cb(done, total, done / max(now - start, 0.001))
-        if total and done < total:
-            raise IOError(f"下载不完整：{done}/{total} 字节")
-        tmp.replace(dest)
-        return dest
-    except BaseException:
-        try: tmp.unlink()
-        except Exception: pass
-        raise
+    done = tmp.stat().st_size if tmp.exists() else 0
+    total = 0; start = time.time(); last_emit = 0.0; attempt = 0; last_err = None
+    while attempt <= max_retries:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+        headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
+        if done > 0:
+            headers["Range"] = f"bytes={done}-"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status = getattr(resp, "status", 200)
+                if done > 0 and status == 200:
+                    done = 0  # 服务器不支持续传，从头来
+                cr = resp.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    try: total = int(cr.rsplit("/", 1)[1])
+                    except Exception: pass
+                if not total:
+                    cl = int(resp.headers.get("Content-Length") or 0)
+                    total = done + cl if status == 206 else cl
+                mode = "ab" if done > 0 and status == 206 else "wb"
+                if mode == "wb":
+                    done = 0
+                with open(tmp, mode) as f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+                        buf = resp.read(chunk)
+                        if not buf:
+                            break
+                        f.write(buf); done += len(buf)
+                        now = time.time()
+                        if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
+                            last_emit = now
+                            progress_cb(done, total, done / max(now - start, 0.001))
+            if total and done < total:
+                raise IOError(f"连接中断，已下 {done}/{total} 字节，正在续传…")
+            tmp.replace(dest)
+            return dest
+        except InterruptedError:
+            raise
+        except Exception as e:
+            last_err = e; attempt += 1
+            done = tmp.stat().st_size if tmp.exists() else 0
+            if attempt > max_retries:
+                break
+            if progress_cb:
+                progress_cb(done, total, 0)
+            time.sleep(min(2 * attempt, 10))
+    raise IOError(f"下载失败（已自动重试{max_retries}次，已下 {done} 字节保留，下次点重试可续传）：{last_err}")
 
 def verify_exe(path):
     """校验 exe 安装包：PE 头 MZ 且大小>0，返回字节数；坏包抛异常。"""
