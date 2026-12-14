@@ -34,7 +34,11 @@ def _post(path, payload):
         req = urllib.request.Request(server + path, data=data, headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=8) as r:
-                return json.loads(r.read().decode("utf-8"))
+                out = json.loads(r.read().decode("utf-8"))
+                # 双服过渡：主服说卡密无效时试备用服（老卡可能还在旧服）
+                if not out.get("ok") and out.get("error") == "卡密无效" and server != servers[-1]:
+                    last = out; continue
+                return out
         except urllib.error.HTTPError as e:
             try: return json.loads(e.read().decode("utf-8"))
             except Exception: last = {"ok": False, "error": f"云验证服务器返回错误（状态码 {e.code}）"}
