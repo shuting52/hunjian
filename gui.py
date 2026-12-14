@@ -114,75 +114,139 @@ CARDS = [
 ]
 CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
 
-# ---------------- 动漫卡通皮肤（v5.78） ----------------
-BASE_DIR = Path(__file__).resolve().parent
-ICON_PATH = BASE_DIR / "assets" / "app_icon.png"
-
+# ---------------- Liquid Glass 液态玻璃皮肤（与 boli 同款语言） ----------------
+# 柔和蓝灰渐变底 + 大而淡色晕；半透明磨砂玻璃卡片；细高光边框；大圆角；玻璃胶囊按钮。
 SKIN_QSS = """
-* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #5b4a5a; }
+* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #22344a; }
 QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-    stop:0 #fff0f6, stop:0.45 #ffeef8, stop:0.75 #e8f6ff, stop:1 #fff7e6); }
+    stop:0 #dbe7f5, stop:0.35 #e9f1fa, stop:0.62 #dde9f6, stop:0.85 #eef4fb, stop:1 #e2ecf8); }
+QWidget { background: transparent; }
 QLabel { background: transparent; }
-QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #e7549a; }
-QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #e7549a; }
-QLabel#statusDot { font-size: 16px; color: #ff8fb8; }
-QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-    stop:0 #ff9ec6, stop:0.55 #ffb3d9, stop:1 #8fd8f2);
-    color: white; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 18px; }
-QPushButton { background: #ffffff; border: 2px solid #ffd3e6; border-radius: 14px;
-    padding: 6px 14px; font-weight: bold; }
-QPushButton:hover { background: #fff0f7; border-color: #ff9ec6; }
-QPushButton:pressed { background: #ffe0ef; }
-QPushButton:disabled { background: #f3e8ef; border-color: #e8d5e0; color: #b9a3b4; }
-QPushButton#catBtn { border-radius: 16px; padding: 6px 18px; background: rgba(255,255,255,170); }
-QPushButton#catBtn:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-    stop:0 #ff8fb8, stop:1 #ffb3d9); color: white; border-color: #ff8fb8; }
-QPushButton#cardBtn { background: rgba(255,255,255,215); border: 2px solid #ffd9ea;
-    border-radius: 18px; padding: 10px; font-size: 15px; }
-QPushButton#cardBtn:hover { background: #fff5fa; border: 2px solid #ff8fb8; color: #d63384; }
-QPushButton#cardBtn:pressed { background: #ffe6f2; }
-QPushButton#goBtn { font-size: 26px; padding: 18px; color: white; border: none; border-radius: 20px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7eb0, stop:0.55 #ff9ec6, stop:1 #5ec8e8); }
+QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #1d3a5f; }
+QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #2f6fb4; }
+QLabel#statusDot { font-size: 16px; color: #4aa3df; }
+QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 rgba(120,180,235,215), stop:0.5 rgba(160,205,245,190), stop:1 rgba(110,200,225,205));
+    color: #ffffff; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
+    border: 1px solid rgba(255,255,255,230); }
+QFrame#glassCard { background: rgba(255,255,255,120); border: 1px solid rgba(255,255,255,200);
+    border-radius: 20px; }
+QPushButton { background: rgba(255,255,255,130); border: 1px solid rgba(255,255,255,210);
+    border-radius: 16px; padding: 6px 16px; font-weight: bold; color: #27405e; }
+QPushButton:hover { background: rgba(255,255,255,185); border-color: rgba(255,255,255,255); }
+QPushButton:pressed { background: rgba(205,228,250,200); }
+QPushButton:disabled { background: rgba(230,238,248,110); border-color: rgba(255,255,255,130); color: #93a7bd; }
+QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 rgba(90,160,230,225), stop:1 rgba(70,190,220,225)); color: white;
+    border-color: rgba(255,255,255,240); }
+QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
+QPushButton#cardBtn { background: rgba(255,255,255,115); border: 1px solid rgba(255,255,255,205);
+    border-radius: 20px; padding: 10px; font-size: 15px; }
+QPushButton#cardBtn:hover { background: rgba(255,255,255,175); border: 1px solid rgba(255,255,255,255);
+    color: #14509e; }
+QPushButton#cardBtn:pressed { background: rgba(200,226,252,210); }
+QPushButton#goBtn { font-size: 26px; padding: 18px; color: white; border-radius: 22px;
+    border: 1px solid rgba(255,255,255,235);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 rgba(80,155,235,235), stop:0.55 rgba(90,180,240,230), stop:1 rgba(70,200,215,235)); }
 QPushButton#goBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-    stop:0 #ff6ba3, stop:0.55 #ff8fb8, stop:1 #45bde0); }
-QPushButton#goBtn:disabled { background: #eecfe0; color: #fff; }
-QPushButton#stopBtn { font-size: 22px; padding: 12px; color: white; border: none; border-radius: 18px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff8a7a, stop:1 #f25c54); }
-QPushButton#stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7a66, stop:1 #e84a42); }
-QPushButton#stopBtn:disabled { background: #f2c4bd; color: #fff; }
-QPushButton#loginBtn { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-    stop:0 #ff8fb8, stop:1 #5ec8e8); color: white; padding: 8px 20px; border: none; }
-QPushButton#loginBtn:disabled { background: #eecfe0; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,230);
-    border: 2px solid #ffd3e6; border-radius: 12px; padding: 4px 10px; min-height: 26px;
-    selection-background-color: #ffb3d9; }
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: #ff8fb8; }
+    stop:0 rgba(60,140,228,245), stop:0.55 rgba(70,168,238,240), stop:1 rgba(50,188,208,245)); }
+QPushButton#goBtn:disabled { background: rgba(175,200,228,160); color: rgba(255,255,255,220); }
+QPushButton#stopBtn { font-size: 22px; padding: 12px; color: white; border-radius: 20px;
+    border: 1px solid rgba(255,255,255,225);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(245,130,110,230), stop:1 rgba(232,84,74,235)); }
+QPushButton#stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 rgba(240,112,92,240), stop:1 rgba(220,66,56,245)); }
+QPushButton#stopBtn:disabled { background: rgba(238,190,182,170); color: rgba(255,255,255,220); }
+QPushButton#loginBtn { color: white; padding: 8px 22px; border-radius: 16px;
+    border: 1px solid rgba(255,255,255,235);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 rgba(80,155,235,235), stop:1 rgba(70,200,215,235)); }
+QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 rgba(60,140,228,245), stop:1 rgba(50,188,208,245)); }
+QPushButton#loginBtn:disabled { background: rgba(175,200,228,160); color: rgba(255,255,255,220); }
+QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,150);
+    border: 1px solid rgba(255,255,255,215); border-radius: 14px; padding: 4px 12px; min-height: 26px;
+    selection-background-color: rgba(120,185,245,200); selection-color: #123a66; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    background: rgba(255,255,255,200); border-color: rgba(110,175,240,255); }
 QComboBox::drop-down { border: none; width: 22px; }
-QListWidget, QTextEdit { background: rgba(255,255,255,215); border: 2px solid #ffd9ea;
-    border-radius: 16px; padding: 6px; }
+QComboBox QAbstractItemView { background: rgba(242,248,255,245); border: 1px solid rgba(255,255,255,230);
+    border-radius: 12px; selection-background-color: rgba(140,200,250,210); outline: none; }
+QListWidget, QTextEdit, QTableWidget { background: rgba(255,255,255,125);
+    border: 1px solid rgba(255,255,255,205); border-radius: 18px; padding: 6px;
+    gridline-color: rgba(160,190,225,110); }
 QListWidget::item { border-radius: 10px; padding: 4px 8px; }
-QListWidget::item:selected { background: #ffd9ea; color: #a4136b; }
+QListWidget::item:selected, QTableWidget::item:selected { background: rgba(140,200,250,190); color: #123a66; }
+QHeaderView::section { background: rgba(255,255,255,150); border: none;
+    border-bottom: 1px solid rgba(160,190,225,140); padding: 6px; font-weight: bold; color: #27405e; }
+QTabWidget::pane { background: rgba(255,255,255,105); border: 1px solid rgba(255,255,255,200);
+    border-radius: 18px; }
+QTabBar::tab { background: rgba(255,255,255,110); border: 1px solid rgba(255,255,255,190);
+    border-radius: 14px; padding: 6px 16px; margin-right: 6px; font-weight: bold; }
+QTabBar::tab:selected { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 rgba(90,160,230,225), stop:1 rgba(70,190,220,225)); color: white; }
 QCheckBox, QRadioButton { background: transparent; spacing: 6px; }
 QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
-QCheckBox::indicator { border: 2px solid #ffb3d9; border-radius: 6px; background: white; }
-QCheckBox::indicator:checked { background: #ff8fb8; border-color: #ff8fb8; }
-QRadioButton::indicator { border: 2px solid #ffb3d9; border-radius: 10px; background: white; }
-QRadioButton::indicator:checked { background: #ff8fb8; border-color: #ff8fb8; }
+QCheckBox::indicator { border: 1px solid rgba(120,165,215,220); border-radius: 6px; background: rgba(255,255,255,170); }
+QCheckBox::indicator:checked { background: rgba(80,155,235,235); border-color: rgba(255,255,255,240); }
+QRadioButton::indicator { border: 1px solid rgba(120,165,215,220); border-radius: 10px; background: rgba(255,255,255,170); }
+QRadioButton::indicator:checked { background: rgba(80,155,235,235); border-color: rgba(255,255,255,240); }
 QScrollArea { background: transparent; border: none; }
-QScrollBar:vertical { width: 12px; background: rgba(255,211,230,90); border-radius: 6px; }
-QScrollBar::handle:vertical { background: #ffb3d9; border-radius: 6px; min-height: 36px; }
-QScrollBar::handle:vertical:hover { background: #ff8fb8; }
+QScrollBar:vertical { width: 12px; background: rgba(255,255,255,90); border-radius: 6px; }
+QScrollBar::handle:vertical { background: rgba(140,190,240,190); border-radius: 6px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: rgba(95,165,235,230); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar:horizontal { height: 12px; background: rgba(255,211,230,90); border-radius: 6px; }
-QScrollBar::handle:horizontal { background: #ffb3d9; border-radius: 6px; min-width: 36px; }
+QScrollBar:horizontal { height: 12px; background: rgba(255,255,255,90); border-radius: 6px; }
+QScrollBar::handle:horizontal { background: rgba(140,190,240,190); border-radius: 6px; min-width: 36px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QProgressBar { border: 2px solid #ffd3e6; border-radius: 10px; background: rgba(255,255,255,200);
-    height: 16px; text-align: center; color: #d63384; font-weight: bold; }
-QProgressBar::chunk { border-radius: 8px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff8fb8, stop:0.5 #ffb3d9, stop:1 #5ec8e8); }
-QGroupBox { border: 2px solid #ffd9ea; border-radius: 16px; margin-top: 10px; background: rgba(255,255,255,140); }
-QMessageBox { background: #fff5fa; }
+QProgressBar { border: 1px solid rgba(255,255,255,215); border-radius: 12px; background: rgba(255,255,255,130);
+    height: 16px; text-align: center; color: #14509e; font-weight: bold; }
+QProgressBar::chunk { border-radius: 10px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 rgba(80,155,235,235), stop:0.5 rgba(110,195,245,230), stop:1 rgba(70,205,215,235)); }
+QGroupBox { border: 1px solid rgba(255,255,255,205); border-radius: 18px; margin-top: 10px;
+    background: rgba(255,255,255,95); font-weight: bold; }
+QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #27405e; }
+QMessageBox { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e3eef9, stop:1 #eef5fc); }
+QToolTip { background: rgba(245,250,255,245); color: #22344a; border: 1px solid rgba(160,200,240,220);
+    border-radius: 10px; padding: 4px 8px; }
 """
+
+def mask_key(key):
+    """卡密打码：只露头尾各4位，中间 ***；短卡全打码。"""
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "*" * len(key)
+    return f"{key[:4]}***{key[-4:]}"
+
+def masked_saved_key():
+    """本机已保存卡密的打码形式；没保存返回空。"""
+    try:
+        f = lic_file()
+        return mask_key(f.read_text(encoding="utf-8")) if f.exists() else ""
+    except Exception:
+        return ""
+
+def license_error_advice(err):
+    """卡密错误分类 -> (弹窗标题, 正文)：写清原因+怎么办。"""
+    e = str(err or "").strip()
+    if not e or "请输入" in e or "先输入" in e:
+        return "卡密错误", "还没有输入卡密。\n\n请把买到的卡密完整粘贴进来再点登录，注意不要带空格。"
+    if any(k in e for k in ("连接不上", "网络", "超时", "服务器", "未配置云验证")):
+        return "连接失败", f"{e}\n\n这是网络问题，不是卡密的问题。请检查电脑网络（能正常打开网页吗），然后点登录重试；一直连不上请联系卖家。"
+    if "禁用" in e or "停用" in e or "封" in e:
+        return "卡密错误", f"{e}\n\n这张卡密已被禁用，不能登录。请联系卖家确认，或换一张新卡密。"
+    if "过期" in e or "到期" in e:
+        return "卡密错误", f"{e}\n\n这张卡密已经到期。请联系卖家购买续费卡密，输入新卡密即可继续使用。"
+    if any(k in e for k in ("其他设备", "别的电脑", "已绑定", "绑定了", "换机", "解绑")):
+        return "卡密错误", f"{e}\n\n这张卡密可能已绑定在另一台电脑上。请先在原电脑点「解绑」，再在这台电脑登录；原电脑不在身边请联系卖家处理。"
+    if "无效" in e or "不存在" in e or "错误" in e:
+        return "卡密错误", f"{e}\n\n请检查卡密是否输错：建议直接复制粘贴，不要手打，注意不要多空格、不要漏字符。确认无误还不行，请联系卖家核对这张卡。"
+    return "卡密错误", f"{e}\n\n请检查卡密是否输错（建议复制粘贴），确认无误还不行请联系卖家。"
 
 def app_icon():
     """软件图标（assets/app_icon.png）；文件缺失时返回空图标不崩。"""
@@ -890,23 +954,23 @@ class TutorialOverlay(QWidget):
         self.setGeometry(win.rect())
         self.bubble = QFrame(self)
         self.bubble.setStyleSheet(
-            "QFrame{background:white;border-radius:18px;border:2px solid #ffd1e8;}"
-            "QLabel{color:#444;background:transparent;border:none;}"
-            "QPushButton#demoBtn{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #ff7eb6,stop:1 #35c4d8);"
+            "QFrame{background:rgba(255,255,255,205);border-radius:20px;border:1px solid rgba(255,255,255,235);}"
+            "QLabel{color:#2c4460;background:transparent;border:none;}"
+            "QPushButton#demoBtn{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(80,155,235,235),stop:1 rgba(70,200,215,235));border:1px solid rgba(255,255,255,235);"
             "color:white;font-size:17px;font-weight:bold;border-radius:14px;padding:10px 26px;border:none;}"
-            "QPushButton#skipBtn{background:transparent;color:#999;border:none;font-size:14px;}"
-            "QPushButton#nextBtn{background:#fff0f7;color:#e7549c;font-size:15px;font-weight:bold;"
-            "border-radius:14px;padding:10px 20px;border:2px solid #ffb9d9;}")
+            "QPushButton#skipBtn{background:transparent;color:#7d94ad;border:none;font-size:14px;}"
+            "QPushButton#nextBtn{background:rgba(255,255,255,150);color:#14509e;font-size:15px;font-weight:bold;"
+            "border-radius:14px;padding:10px 20px;border:1px solid rgba(255,255,255,225);}")
         lay = QVBoxLayout(self.bubble); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
         head = QHBoxLayout()
         self.level_circle = QLabel("1"); self.level_circle.setFixedSize(40, 40); self.level_circle.setAlignment(Qt.AlignCenter)
-        self.level_circle.setStyleSheet("background:#ff7eb6;color:white;font-size:20px;font-weight:bold;border-radius:20px;")
+        self.level_circle.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(80,155,235,235),stop:1 rgba(70,200,215,235));color:white;font-size:20px;font-weight:bold;border-radius:20px;border:1px solid rgba(255,255,255,235);")
         head.addWidget(self.level_circle)
         self.title = QLabel("新手村 第1关：自动剪辑")
-        self.title.setStyleSheet("font-size:21px;font-weight:bold;color:#333;")
+        self.title.setStyleSheet("font-size:21px;font-weight:bold;color:#1d3a5f;")
         head.addWidget(self.title); head.addStretch()
         lay.addLayout(head)
-        self.stars = QLabel("☆ ☆ ☆ ☆ ☆"); self.stars.setStyleSheet("font-size:17px;color:#ffb9d9;")
+        self.stars = QLabel("☆ ☆ ☆ ☆ ☆"); self.stars.setStyleSheet("font-size:17px;color:#7db9ec;")
         lay.addWidget(self.stars)
         self.desc = QLabel(""); self.desc.setWordWrap(True); self.desc.setStyleSheet("font-size:16px;")
         lay.addWidget(self.desc)
@@ -1044,31 +1108,31 @@ class ProgressPanel(QDialog):
         self.setWindowTitle("正在帮你剪…"); self.resize(520, 460)
         self.setWindowIcon(app_icon())
         lay = QVBoxLayout(self); lay.setContentsMargins(28, 24, 28, 24); lay.setSpacing(10)
-        title = QLabel("正在帮你剪…"); title.setStyleSheet("font-size:26px;font-weight:bold;color:#333;")
+        title = QLabel("正在帮你剪…"); title.setStyleSheet("font-size:26px;font-weight:bold;color:#1d3a5f;")
         lay.addWidget(title)
         sub = QLabel("剪好之后，这个画面会自己换，不用一直看着")
-        sub.setStyleSheet("font-size:15px;color:#999;"); lay.addWidget(sub)
+        sub.setStyleSheet("font-size:15px;color:#6d86a3;"); lay.addWidget(sub)
         self.rows = []
         for name in self.STAGES:
-            lab = QLabel(name); lab.setStyleSheet("font-size:19px;color:#bbb;padding:6px 0;")
+            lab = QLabel(name); lab.setStyleSheet("font-size:19px;color:#9db4ca;padding:6px 0;")
             lay.addWidget(lab); self.rows.append(lab)
         seg = QHBoxLayout(); seg.setSpacing(6)
         self.segs = []
         for _ in self.STAGES:
             f = QFrame(); f.setFixedHeight(10)
-            f.setStyleSheet("background:#eee;border-radius:5px;")
+            f.setStyleSheet("background:rgba(255,255,255,140);border:1px solid rgba(255,255,255,200);border-radius:5px;")
             seg.addWidget(f); self.segs.append(f)
         lay.addLayout(seg)
         self.stall = QLabel("已经1分钟没有新进度，不一定是卡住。这一步要处理的东西比较多，电脑要算比较久。")
-        self.stall.setWordWrap(True); self.stall.setStyleSheet("font-size:14px;color:#e7549c;")
+        self.stall.setWordWrap(True); self.stall.setStyleSheet("font-size:14px;color:#2f6fb4;")
         self.stall.setVisible(False); lay.addWidget(self.stall)
-        self.elapsed = QLabel("已经过了 0:00"); self.elapsed.setStyleSheet("font-size:16px;color:#666;")
+        self.elapsed = QLabel("已经过了 0:00"); self.elapsed.setStyleSheet("font-size:16px;color:#4a6484;")
         lay.addWidget(self.elapsed)
-        hint = QLabel("影片越长，要等越久"); hint.setStyleSheet("font-size:14px;color:#aaa;")
+        hint = QLabel("影片越长，要等越久"); hint.setStyleSheet("font-size:14px;color:#8aa2ba;")
         lay.addWidget(hint)
         row = QHBoxLayout()
         self.stop_btn = QPushButton("停下来"); self.stop_btn.clicked.connect(self._stop)
-        self.stop_btn.setStyleSheet("background:#fff0f7;color:#e7549c;font-size:16px;font-weight:bold;border-radius:14px;padding:10px 26px;border:2px solid #ffb9d9;")
+        self.stop_btn.setStyleSheet("background:rgba(255,255,255,150);color:#14509e;font-size:16px;font-weight:bold;border-radius:16px;padding:10px 26px;border:1px solid rgba(255,255,255,225);")
         self.open_btn = QPushButton("打开输出文件夹"); self.open_btn.setVisible(False)
         self.open_btn.clicked.connect(lambda: self.win.open_out())
         self.close_btn = QPushButton("关掉"); self.close_btn.setVisible(False)
@@ -1081,17 +1145,17 @@ class ProgressPanel(QDialog):
         for i, lab in enumerate(self.rows):
             if self.done_all or i < self.stage:
                 lab.setText(f"✓　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:#35c4d8;font-weight:bold;padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:#1f9db8;font-weight:bold;padding:6px 0;")
             elif i == self.stage:
                 lab.setText(f"{self.SPIN[self._spin_i % len(self.SPIN)]}　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:#333;font-weight:bold;padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:#1d3a5f;font-weight:bold;padding:6px 0;")
             else:
                 lab.setText(f"○　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:#bbb;padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:#9db4ca;padding:6px 0;")
         for i, f in enumerate(self.segs):
             filled = self.done_all or i < self.stage
             current = (not self.done_all) and i == self.stage
-            color = "#35c4d8" if filled else ("#ff7eb6" if current else "#eee")
+            color = "rgba(70,195,215,235)" if filled else ("rgba(80,155,235,235)" if current else "rgba(255,255,255,140)")
             f.setStyleSheet(f"background:{color};border-radius:5px;")
     def _tick(self):
         self._spin_i += 1
@@ -1165,12 +1229,12 @@ def check_model_on_start(win):
     size_mb = cfg.get("model_size_mb") or 0
     dlg = QDialog(win); dlg.setWindowTitle("下载语音识别模型"); dlg.resize(520, 320)
     lay = QVBoxLayout(dlg); lay.setContentsMargins(28, 24, 28, 24)
-    title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#333;")
+    title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#1d3a5f;")
     lay.addWidget(title)
     size_text = f"约 {size_mb} MB，" if size_mb else ""
     body = QLabel(f"软件要先听懂影片在说什么，才能自动剪。模型{size_text}只下载一次，"
                   "之后识别都在这台电脑上完成，影片不会上传。")
-    body.setWordWrap(True); body.setStyleSheet("font-size:16px;color:#555;")
+    body.setWordWrap(True); body.setStyleSheet("font-size:16px;color:#3d5878;")
     lay.addWidget(body)
     bar = QProgressBar(); bar.setRange(0, 100); bar.setVisible(False); lay.addWidget(bar)
     detail = QLabel(""); lay.addWidget(detail)
@@ -1225,9 +1289,12 @@ class SettingsDialog(QDialog):
         super().__init__(win); self.win = win
         self.setWindowTitle("设定"); self.resize(460, 420)
         lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 22); lay.setSpacing(12)
-        title = QLabel("设定"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#333;")
+        title = QLabel("设定"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#1d3a5f;")
         lay.addWidget(title)
         lay.addWidget(QLabel(win._lic_text()))
+        _mk = masked_saved_key()
+        if _mk:
+            lay.addWidget(QLabel(f"当前卡密：{_mk}"))
         def add_btn(text, fn):
             b = QPushButton(text); b.setMinimumHeight(44); b.clicked.connect(fn); lay.addWidget(b); return b
         add_btn("检查更新", lambda: (self.accept(), win.check_update(manual=True)))
@@ -2070,7 +2137,13 @@ class ActivationDialog(QDialog):
         banner.setObjectName("banner")
         lay.addWidget(banner)
         row = QHBoxLayout(); row.addWidget(QLabel("卡密："))
-        self.key_edit = QLineEdit(); self.key_edit.setPlaceholderText("请输入卡密"); row.addWidget(self.key_edit)
+        self.key_edit = QLineEdit(); self.key_edit.setPlaceholderText("请输入卡密（显示为 ***）")
+        self.key_edit.setEchoMode(QLineEdit.Password)  # 保密显示，粘贴照常
+        row.addWidget(self.key_edit)
+        self.eye_btn = QPushButton("👁"); self.eye_btn.setObjectName("eyeBtn")
+        self.eye_btn.setCheckable(True); self.eye_btn.setToolTip("显示/隐藏卡密")
+        self.eye_btn.toggled.connect(self._toggle_eye)
+        row.addWidget(self.eye_btn)
         lay.addLayout(row)
         lay.addWidget(QLabel("输入卡密后自动绑定本机；换电脑需先在原电脑解绑。"))
         self.agree = QCheckBox("已阅读并同意"); self.agree.toggled.connect(lambda on: self.login_btn.setEnabled(on))
@@ -2082,6 +2155,13 @@ class ActivationDialog(QDialog):
         self.login_btn = QPushButton("登录"); self.login_btn.setEnabled(False); self.login_btn.clicked.connect(self._activate)
         self.login_btn.setObjectName("loginBtn")
         r3.addWidget(unbind); r3.addWidget(self.login_btn); lay.addLayout(r3)
+    def _toggle_eye(self, show):
+        self.key_edit.setEchoMode(QLineEdit.Normal if show else QLineEdit.Password)
+        self.eye_btn.setText("🙈" if show else "👁")
+    def _warn(self, err):
+        title, body = license_error_advice(err)
+        self.msg.setText(str(err))
+        QMessageBox.warning(self, title, body)
     def _agreement(self):
         d = QDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
         v = QVBoxLayout(d); t = QTextEdit(); t.setReadOnly(True)
@@ -2090,15 +2170,17 @@ class ActivationDialog(QDialog):
     def _unbind(self):
         f = lic_file(); key = self.key_edit.text().strip() or (f.read_text(encoding="utf-8").strip() if f.exists() else "")
         if not key:
-            self.msg.setText("先输入要解绑的卡密"); return
+            self._warn("先输入要解绑的卡密"); return
         ok, info = license_core.unbind_key(key)
         if not ok:
-            self.msg.setText(str(info)); return
+            self._warn(info.get("error") or info if isinstance(info, dict) else info); return
         if f.exists(): f.unlink()
         if state_file().exists(): state_file().unlink()
         self.key_edit.clear(); self.msg.setText(f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0)}次），可在新电脑重新输入同一卡密登录")
     def _activate(self):
         key = self.key_edit.text().strip()
+        if not key:
+            self._warn("请输入卡密"); return
         ok, info = license_core.activate_key(key)
         if ok:
             lic_file().write_text(key, encoding="utf-8")
@@ -2108,7 +2190,7 @@ class ActivationDialog(QDialog):
             QMessageBox.information(self, "信息", f"登陆成功!{tier_txt}\n卡密创建时间:{info.get('created', '')}\n卡密激活时间:{info.get('activated', '')}\n卡密过期时间:{exp_txt}\n解绑扣除:3600秒\n最多解绑次数: 每月10\n已解绑次数:{info.get('unbind_count', 0)}")
             self.accept()
         else:
-            self.msg.setText(str(info))
+            self._warn(info.get("error") or info if isinstance(info, dict) else info)
 
 # ---------------- 卡密到期警告 ----------------
 def expiry_level(remaining_seconds, permanent=False):
@@ -2191,7 +2273,7 @@ class RenewDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent); self.setWindowTitle("续费"); self.resize(480, 300)
         lay = QVBoxLayout(self)
-        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold")
+        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold;color:#1d3a5f")
         lay.addWidget(title)
         contact = _buy_contact()
         lay.addWidget(QLabel(f"购买续费卡密请联系：{contact}" if contact else "请联系卖家购买续费卡密。"))
