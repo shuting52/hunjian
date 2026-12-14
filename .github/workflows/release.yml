@@ -7,11 +7,11 @@ on:
       version:
         description: "新版本号，如 5.77"
         required: true
-        default: "5.77"
+        default: "5.78"
       prev_version:
         description: "上一版版本号（取其完整安装包做底包），如 5.76"
         required: true
-        default: "5.76"
+        default: "5.77"
   push:
     branches: [main]
     paths: [".github/workflows/release.yml"]
@@ -22,8 +22,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '5.77' }}
-      PREV: ${{ inputs.prev_version || '5.76' }}
+      VERSION: ${{ inputs.version || '5.78' }}
+      PREV: ${{ inputs.prev_version || '5.77' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -39,15 +39,20 @@ jobs:
               "latest_version": version,
               "download_url": f"https://github.com/shuting52/hunjian/releases/download/v{version}/ai-batch-editor-v{version}-windows-desktop.zip",
               "changelog": [
-                  "修复成片价格句无真金额：含金额的长价格句不再被时长否决",
-                  "「价格太香」等弱价格词不再冒充强价格，尾区必须带真金额或走补句",
-                  "质检新增尾区无金额检查，中文数字金额（十九块九）可识别",
+                  "界面升级：动漫卡通皮肤动态呈现，新软件图标",
+                  "立即更新改软件内下载：进度条下载、自动解压覆盖重启，不再跳网页",
+                  "新增功能：静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片",
+                  "修复替换插入副视频传不下去、生成数量被忽略等问题",
               ],
               "force_update": False,
               "min_supported_version": prev,
           }
           repl = {
               "ai-batch-editor-portable/core2.py": pathlib.Path("core2.py").read_bytes(),
+              "ai-batch-editor-portable/app.py": pathlib.Path("app.py").read_bytes(),
+              "ai-batch-editor-portable/gui.py": pathlib.Path("gui.py").read_bytes(),
+              "ai-batch-editor-portable/assets/app_icon.png": pathlib.Path("assets/app_icon.png").read_bytes(),
+              "ai-batch-editor-portable/assets/app_icon.ico": pathlib.Path("assets/app_icon.ico").read_bytes(),
               "ai-batch-editor-portable/version.py": pathlib.Path("version.py").read_bytes(),
               "ai-batch-editor-portable/update.json": (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
           }
@@ -59,6 +64,10 @@ jobs:
               zi.external_attr = item.external_attr
               zi.create_system = item.create_system
               out.writestr(zi, data)
+          existing = {i.filename for i in src.infolist()}
+          for name, data in repl.items():
+              if name not in existing:
+                  out.writestr(name, data)
           out.close(); src.close()
           z = zipfile.ZipFile(f"/tmp/pkg/ai-batch-editor-v{version}-windows-desktop.zip")
           assert z.testzip() is None
@@ -69,7 +78,7 @@ jobs:
       - name: Create or update release
         run: |
           set -euo pipefail
-          NOTES="修复成片价格句无真金额：含金额的长价格句不再被时长否决；「价格太香」等弱价格词不再冒充强价格，尾区必须带真金额或走补句；质检新增尾区无金额检查；中文数字金额（十九块九）可识别。"
+          NOTES="界面升级：动漫卡通皮肤动态呈现，新软件图标；立即更新改软件内下载进度条、自动解压覆盖重启；新增静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片；修复替换插入副视频传不下去等问题。"
           ASSET="/tmp/pkg/ai-batch-editor-v${VERSION}-windows-desktop.zip"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$ASSET" --clobber
