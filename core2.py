@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""新核心 v5.76：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
+"""新核心 v5.77：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
 
 链路：入池体检+整句打标 -> 定角度选段（三分区节奏）-> 音画同点切组装
 -> 渲染后转写成片自检 -> 不过自动重拼 -> 补救链保证出片+质检报告明说。
@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.76c"
+CORE_VERSION = "5.77c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
@@ -32,6 +32,23 @@ PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后",
                "限时", "活动价", "原价", "现价", "直降", "立减", "满减", "折扣",
                "便宜", "性价比", "福利", "补贴"]
 PRICE_NUM_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:元|块钱|块|毛)")
+# 真金额识别（阿拉伯+中文数字）：必须带货币单位才算金额，
+# 「一价格/两位数/一块电池」这类不算；「一块/两块/九块」单字+块歧义大
+# （量词），不认，靠「十九块/一百块/九块九/两块钱」等无歧义形态覆盖。
+_CN_DIG = "零一二三四五六七八九"
+_CN_NUM = f"[{_CN_DIG}两十百千万]+"
+PRICE_AMOUNT_RE = re.compile(
+    r"[¥￥]\s*\d+(?:\.\d+)?"
+    r"|\d+(?:\.\d+)?\s*(?:元|块钱|块|毛)"
+    r"|\d+\s*块\s*\d"
+    rf"|{_CN_NUM}(?:点[{_CN_DIG}]+)?\s*(?:元|块钱)"
+    rf"|{_CN_NUM}块[{_CN_DIG}](?:毛)?"
+    rf"|[{_CN_DIG}两]*十[{_CN_DIG}]?\s*块"
+    rf"|[{_CN_DIG}两]*[百千万][{_CN_DIG}十]*\s*块"
+    rf"|[{_CN_DIG}两]+毛钱")
+def has_amount(text):
+    """有真金额（19.9元/十九块九/一百二十八元），只有价格词不算。"""
+    return bool(PRICE_AMOUNT_RE.search(_norm(text or "")))
 CTA_WORDS = ["下单", "拍下", "点开", "链接", "点下方", "带走", "带回家", "入手", "购买",
              "囤", "赶紧", "冲", "看看", "试试", "直接拍", "拍就行", "别错过", "错过", "手慢",
              "刷到", "收藏", "关注", "多拍", "多搞", "拍几", "领券", "领优惠"]
@@ -115,7 +132,7 @@ def split_sentences(text):
 
 def has_price(text):
     t = (text or "").replace("打折扣", "")
-    return bool(PRICE_NUM_RE.search(t)) or any(w in t for w in PRICE_WORDS)
+    return has_amount(t) or any(w in t for w in PRICE_WORDS)
 
 def has_cta(text):
     t = text or ""
@@ -234,14 +251,20 @@ def is_hook_sentence(text, hook_val=0):
     return bool((strong or pain_directed) and hook_val >= 24)
 STRONG_PRICE_WORDS = ["价格", "什么价", "价位", "到手", "性价比", "划算", "便宜", "太香", "优惠", "券后", "活动价", "原价", "现价"]
 def has_strong_price(text):
-    """强价格句：有金额或明确价格词。还送/包邮/赠品等弱词不算价格句
-    （v5.76验收：还送保护套冒充价格句，成片无真价格）。"""
-    t = _norm(text or "")
-    return bool(PRICE_NUM_RE.search(t)) or any(w in t for w in STRONG_PRICE_WORDS)
+    """强价格句 = 有真金额。只有价格词（这个价格太香了/到手很划算）不算，
+    否则弱价格句会冒充价格句、成片无真金额且质检查不出
+    （2026-12-14合成素材实锤：19.9元长句被时长否决后弱句顶上）。
+    池里只有弱价格句时走 missing_price -> TTS补句（填了价/池里有金额
+    就补真金额，都没有就出片并明说，不静默假装有价格）。"""
+    return has_amount(text)
 def pure_tail_unit(u):
     """尾区单元纯度：价格/促单子句之后不能再接卖点子句；
-    卖点子句在价格之前可容忍（全滤掉会导致成片无价格句，v5.76验收实测）。"""
-    if u.dur > 6.5:
+    卖点子句在价格之前可容忍（全滤掉会导致成片无价格句，v5.76验收实测）。
+    时长上限：普通单元6.5秒；含真金额的放宽到8.5秒（=尾区组装总上限，
+    单句本身不冲破尾区），不再一票否决长金额句。不截子句：单元是静音
+    边界切的整句，硬截含金额子句易出半截话；>8.5秒的金额句仍不入尾，
+    由 missing_price 的TTS补句兜底（金额从池里提取）。"""
+    if u.dur > (8.5 if has_amount(u.text) else 6.5):
         return False
     seen_pc = False
     for c in clauses_of(u.text):
@@ -790,7 +813,7 @@ def make_tts_unit(text, pool_main, rng, opts, tag):
 
 def _price_from_pool(pool_main):
     for u in pool_main:
-        m = PRICE_NUM_RE.search(u.text)
+        m = PRICE_AMOUNT_RE.search(u.text)
         if m:
             return m.group(0)
     return ""
@@ -801,7 +824,7 @@ def gen_price_cta_texts(opts, pool_main, audience):
     price = str(opts.get("product_price") or "").strip() or _price_from_pool(pool_main)
     notes = []
     if price:
-        ptxt = price if PRICE_NUM_RE.search(price) else f"{price}元"
+        ptxt = price if has_amount(price) else f"{price}元"
         def _num_cn(m):
             x = m.group(0); _d = "零一二三四五六七八九"
             if "." in x:
@@ -997,15 +1020,11 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
         return None
 
     # ---- 尾区先定：价格+促单（回答为什么买/为什么今天买）----
+    # 价格候选只认真金额句（has_strong_price=has_amount）；同等新鲜度下
+    # 短的优先：长金额句已可入尾（<=8.5秒），但短的更不挤尾区总时长。
     price_cands = [u for u in pool_main if has_strong_price(u.text) and fresh(u) and pure_tail_unit(u)]
     def _price_rank(u):
-        if PRICE_NUM_RE.search(u.text):
-            strong = 0  # 带具体金额最优先
-        elif "价格" in u.text or "到手" in u.text:
-            strong = 1
-        else:
-            strong = 2
-        return (strong, batch_state["unit_use"].get(u.key(), 0), -u.dur)
+        return (batch_state["unit_use"].get(u.key(), 0), u.dur)
     price_cands.sort(key=_price_rank)
     price_u = next((u for u in price_cands[:12] if ensure_verified(u)), None)
     cta_cands = [u for u in pool_main if has_action_cta(u.text) and fresh(u) and pure_tail_unit(u)
@@ -1021,26 +1040,38 @@ def assemble(pool_main, all_units, opts, rng, target, angle_name, batch_state,
     if cta_cands:
         cta_u = next((u for u in cta_cands[:12] if ensure_verified(u)), None)
     # 尾区堆叠上限：价格+促单合计约<=8.5秒（v5.75尾区13-17秒太臃肿）
+    _cta_dropped_for_tail = False
     if price_u is not None and cta_u is not None and price_u.dur + cta_u.dur > 8.5:
         if has_action_cta(price_u.text):
-            cta_u = None
+            cta_u = None; _cta_dropped_for_tail = True
         else:
             shorter = [u for u in cta_cands if u.dur <= 8.5 - price_u.dur and ensure_verified(u)]
             cta_u = shorter[0] if shorter else cta_u
-    # 价格句兼促单也另加促单收尾：结尾必须是完整促单句，不能停在价格上
+    # 价格句兼促单也另加促单收尾：结尾必须是完整促单句，不能停在价格上。
+    # 例外：长金额句兼促单时再叠促单句会冲破尾区上限（实测6.8+4.3=11秒
+    # 被QC判价格跑中段+时长超限），此时价格句本身带动作词收尾，不再补。
+    _cta_covered = price_u is not None and has_action_cta(price_u.text) and \
+        (_cta_dropped_for_tail or price_u.dur >= 6.5)
     tail = [u for u in (price_u, cta_u) if u is not None]
     tail_dur = sum(u.dur for u in tail)
     for _tu in tail:  # 尾区句子也进已用账本，正文不许再重复尾区句
         used_keys.add(_tu.key()); used_texts.append(_tu.text)
     if price_u is None:
+        if not any(has_amount(u.text) for u in pool_main) and \
+                any(has_price(u.text) for u in pool_main):
+            notes.append("池里价格句无具体金额，走TTS补句")
+        elif any(has_amount(u.text) for u in pool_main):
+            notes.append("金额价格句未入选（黑名单/核对未过），走TTS补句")
         notes.append("missing_price")
-    if cta_u is None:
+    if cta_u is None and not _cta_covered:
         notes.append("missing_cta")
+    elif cta_u is None and _cta_covered:
+        notes.append("长金额句兼促单收尾，尾区不叠加促单句")
 
     # ---- 钩子（1-3秒区：吸引力+定向力，完整句，批内不重样优先）----
     angle = ANGLES[angle_name]
     hook_u = None
-    if angle_name == "价格型" and price_u is not None:
+    if angle_name == "价格型" and price_u is not None and price_u.dur <= 6.5:
         hook_u = price_u
         tail = [u for u in tail if u.key() != price_u.key()]
         tail_dur = sum(u.dur for u in tail)
@@ -1486,10 +1517,20 @@ def qc_output(path, opts, core_range=None, seq=None, cut_times=None):
         if not is_hook_sentence(first, first_u.hook):
             problems.append(f"开头不是完整钩子：「{first}」")
         # 价格位置按计划位置判（TTS补句也在seq里，不靠转写token时间猜）
+        # 强价格=真金额：只有价格词的弱句不算满足，尾区无金额必须查出来。
+        # 界面填了价还无金额=硬伤（problems，触发重拼）；没填价且池里
+        # 也没金额时补救链已明说，QC记warn不空转重拼。
         price_idx = [i for i, u in enumerate(seq) if has_strong_price(u.text)]
         if not price_idx:
-            problems.append("无价格句")
+            _weak = next((u.text for u in seq if has_price(u.text)), "")
+            _msg = (f"价格句无具体金额：「{_weak}」" if _weak else "无价格句（尾区无真金额）")
+            if str(opts.get("product_price") or "").strip():
+                problems.append(_msg)
+            else:
+                warns.append(_msg + "（未填写产品价格，无法补真金额）")
         else:
+            if not has_amount(text):
+                warns.append("成片转写未识别到金额，疑似金额句被吞或转写听错，请人工听尾区")
             head_dur = sum(u.dur for u in seq[:price_idx[0]])
             total_dur = sum(u.dur for u in seq) or 1
             if head_dur / total_dur < 0.45:
@@ -1505,6 +1546,12 @@ def qc_output(path, opts, core_range=None, seq=None, cut_times=None):
     else:
         if not has_price(text):
             problems.append("无价格句")
+        elif not has_amount(text):
+            _msg = "价格句无具体金额（成片转写只有价格词）"
+            if str(opts.get("product_price") or "").strip():
+                problems.append(_msg)
+            else:
+                warns.append(_msg + "（未填写产品价格，无法补真金额）")
         if not has_action_cta(_clean(text)[-30:]):
             problems.append("结尾无动作促单")
     # 孤立残单字（切点残字的成片证据）：单字token前后停顿明显
