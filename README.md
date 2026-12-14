@@ -4,7 +4,7 @@
 定位：拿上传的素材做**二创**——多素材交叉混剪、打碎重组结构、加自己的处理，
 批量产出时长互异、结构完整、能过原创的带货视频。
 
-当前版本：**v5.84**（核心 `CORE_VERSION = 5.84c`）
+当前版本：**v5.85**（核心 `CORE_VERSION = 5.85c`）
 
 ---
 
@@ -89,7 +89,7 @@
 ├── cloud_config.json   # 验证服务器地址
 ├── run.bat / start.bat # 启动脚本
 ├── mobile/             # 手机端 Flutter 工程（安卓/iOS，见 mobile/README.md）
-├── versions/           # 全部历史迭代版源码归档 v2–v5.83（只含源码）
+├── versions/           # 全部历史迭代版源码归档 v2–v5.84（只含源码）
 ├── license-server/     # 卡密验证服务源码
 └── card-admin/         # 卡密后台各版源码
 ```

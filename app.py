@@ -3699,7 +3699,24 @@ def _norm_timeline(tl, base=None):
             texts.append({"text": str(t["text"]).strip(), "start": float(t.get("start") or 0),
                           "end": float(t.get("end") or 3), "pos": str(t.get("pos") or "bottom"),
                           "size": int(float(t.get("size") or 48))})
-    return {"clips": clips, "texts": texts, "opts": dict(tl.get("opts") or {})}
+    audios, stickers = [], []
+    for a in tl.get("audios") or []:
+        if isinstance(a, dict) and (a.get("file") or a.get("path")):
+            f = a.get("file") or a.get("path"); pp = Path(f)
+            if not pp.is_absolute() and base is not None and (Path(base) / pp).exists(): pp = Path(base) / pp
+            if pp.exists():
+                audios.append({"file": str(pp), "start": float(a.get("start") or 0),
+                               "volume": float(a.get("volume") or 0.4)})
+    for s in tl.get("stickers") or []:
+        if isinstance(s, dict) and (s.get("file") or s.get("path")):
+            f = s.get("file") or s.get("path"); pp = Path(f)
+            if not pp.is_absolute() and base is not None and (Path(base) / pp).exists(): pp = Path(base) / pp
+            if pp.exists():
+                stickers.append({"file": str(pp), "start": float(s.get("start") or 0),
+                                 "end": float(s.get("end") or 9999), "pos": str(s.get("pos") or "右下"),
+                                 "scale": float(s.get("scale") or 0.25)})
+    return {"clips": clips, "texts": texts, "audios": audios, "stickers": stickers,
+            "opts": dict(tl.get("opts") or {})}
 
 def _load_timeline(opts, items=None):
     if opts.get("timeline"): return _norm_timeline(opts["timeline"])
@@ -3750,13 +3767,15 @@ def op_timeline_render(items, opts):
         run(["ffmpeg", "-y", "-i", str(out), "-vf", ",".join(filters), "-c:v", "libx264", "-crf", "23",
              "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(out2)])
         out = out2
+    out = _timeline_overlays(out, tl, o)
     total = sum((c["end"] - c["start"]) / max(0.25, c["speed"]) for c in tl["clips"])
     print(f"时间轴导出：{len(tl['clips'])} 个片段，文字轨 {len(tl['texts'])} 条，约 {total:.1f} 秒", flush=True)
     return [str(out)]
 
 def project_dict(tl, name="未命名工程"):
     return {"app": "hunjian", "kind": "project", "version": 1, "name": name,
-            "clips": tl["clips"], "texts": tl["texts"], "opts": tl.get("opts") or {}}
+            "clips": tl["clips"], "texts": tl["texts"], "audios": tl.get("audios") or [],
+            "stickers": tl.get("stickers") or [], "opts": tl.get("opts") or {}}
 
 def op_project_save(items, opts):
     """保存剪辑工程 JSON（素材+参数+时间轴+文字轨）。"""
@@ -3793,6 +3812,7 @@ def op_project_export(items, opts):
 def _run_ai_commands(commands, opts, base=None):
     """AI 结构化指令：add_clip/cut/remove/move/text/color/speed/volume/transition/ratio/music。"""
     clips, texts, extra = [], [], {}
+    audios, stickers = [], []
     for cmd in commands or []:
         if not isinstance(cmd, dict): continue
         kind = str(cmd.get("type") or cmd.get("cmd") or "").strip()
@@ -3831,11 +3851,19 @@ def _run_ai_commands(commands, opts, base=None):
         elif kind == "subtitle_style": extra["subtitle_style"] = cmd.get("value") or "大字描边"
         elif kind in ("music", "add_music"):
             extra["music_file"] = cmd.get("file") or ""; extra["bgvol"] = cmd.get("volume", 0.3)
+        elif kind in ("add_audio_track", "audio_track"):
+            audios.append({"file": cmd.get("file") or "", "start": cmd.get("start", 0),
+                           "volume": cmd.get("volume", 0.4)})
+        elif kind in ("add_sticker", "sticker"):
+            stickers.append({"file": cmd.get("file") or "", "start": cmd.get("start", 0),
+                             "end": cmd.get("end", 9999), "pos": cmd.get("pos", "右下"),
+                             "scale": cmd.get("scale", 0.25)})
         elif kind in ("export", "render"):
             pass
         else:
             raise ValueError(f"不认识的 AI 指令：{kind}（支持 add_clip/cut/remove/move/text/color/speed/volume/transition/ratio/music）")
-    return _norm_timeline({"clips": clips, "texts": texts, "opts": extra}, base=base)
+    return _norm_timeline({"clips": clips, "texts": texts, "audios": audios,
+                           "stickers": stickers, "opts": extra}, base=base)
 
 def op_ai_commands(items, opts):
     """AI 指令合成：JSON 命令清单批量执行后导出（可含配乐）。"""
@@ -4100,6 +4128,760 @@ def op_auto_music(path, opts):
     print(f"自动配乐：{music.name}（音量 {vol}，人声闪避）", flush=True)
     return [str(out)]
 
+# ================= Editkin 全功能补齐（原生实现，简体中文） =================
+# 对照 Editkin 0.15 源码目录盘点后补齐的可做功能：转场大全/文字动画/贴纸/
+# 画中画/画布填充/波形/音量包络/变速曲线/滤镜大全/字幕动画/导出规格/
+# 批量导出/卡点/音效/音乐循环/播客剪辑/模板/素材体检/自动调色/白平衡/
+# 封面/形状蒙版/画面降噪/放大/补帧/变声/音频特效/拼图/区域马赛克/
+# 进度条/前后对比/倒放/旋转翻转。未复制 Editkin 代码。
+
+def _preset(opts, default=""):
+    return str(opts.get("preset") or opts.get("param") or default).strip() or default
+
+def _cap_end(path, opts):
+    dur = probe(path)["duration"]
+    cap = float(opts.get("total_max") or 0)
+    end = min(dur, cap) if cap > 0 else dur
+    return dur, max(0.5, end)
+
+def _apply_vf(path, opts, vf, name, af=None):
+    """单素材滤镜导出：按比例裁切后套 vf（vf 可为完整 filter_complex 含 [vout]）。"""
+    info = probe(path); dur, end = _cap_end(path, opts)
+    out = OUT / f"{int(time.time())}_{name}.mp4"
+    base_af = af or f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000"
+    cmd = ["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path)]
+    if "[vout]" in vf:
+        cmd += ["-filter_complex", vf, "-map", "[vout]"]
+    else:
+        cmd += ["-vf", ratio_filter(opts.get("ratio", "9:16")) + ("," + vf if vf else ""), "-map", "0:v:0"]
+    if info.get("has_audio"):
+        cmd += ["-map", "0:a:0", "-af", base_af]
+    else:
+        cmd += ["-f", "lavfi", "-t", f"{end:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "1:a:0"]
+    cmd += ["-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(out)]
+    run(cmd); return [str(out)]
+
+TRANSITIONS = {
+    "淡入淡出": "fade", "叠化": "dissolve", "黑场过渡": "fadeblack", "白场过渡": "fadewhite",
+    "左滑": "slideleft", "右滑": "slideright", "上滑": "slideup", "下滑": "slidedown",
+    "左擦除": "wipeleft", "右擦除": "wiperight", "上擦除": "wipeup", "下擦除": "wipedown",
+    "圆形打开": "circleopen", "圆形关闭": "circleclose", "圆形裁切": "circlecrop",
+    "矩形裁切": "rectcrop", "像素化": "pixelize", "模糊过渡": "hblur", "缩放进入": "zoomin",
+    "对角左上": "diagtl", "对角右上": "diagtr", "对角左下": "diagbl", "对角右下": "diagbr",
+    "平滑左移": "smoothleft", "平滑右移": "smoothright", "平滑上移": "smoothup", "平滑下移": "smoothdown",
+    "横向展开": "horzopen", "横向合拢": "horzclose", "纵向展开": "vertopen", "纵向合拢": "vertclose",
+    "覆盖左移": "coverleft", "覆盖右移": "coverright", "揭开左移": "revealleft", "揭开右移": "revealright",
+    "径向擦除": "radial", "灰度淡入": "fadegrays", "挤压横向": "squeezeh", "挤压纵向": "squeezev",
+}
+
+def op_transition_pack(items, opts):
+    """转场大全：多条素材按所选转场拼接（38 种）。参数栏可填转场秒数。"""
+    if len(items) < 2: raise ValueError("转场至少要 2 条素材")
+    name = _preset(opts, "淡入淡出"); trans = TRANSITIONS.get(name, name if name in TRANSITIONS.values() else "fade")
+    try: td = max(0.1, min(2.0, float(opts.get("param") or 0.5)))
+    except Exception: td = 0.5
+    seg_dur = max(1.0, float(opts.get("dur_max") or 3))
+    pieces = []
+    for it in items[:12]:
+        info = probe(it["path"]); end = min(info["duration"], seg_dur + td)
+        pieces.append(_seg(it["path"], 0, end, dict(opts, subtitle=""), "trans"))
+    durs = [float(probe(p)["duration"]) for p in pieces]
+    cmd = ["ffmpeg", "-y"]
+    for p in pieces: cmd += ["-i", str(p)]
+    vf, af = [], []; offset = durs[0] - td
+    vf.append(f"[0:v][1:v]xfade=transition={trans}:duration={td}:offset={offset:.3f}[vx1]")
+    af.append(f"[0:a][1:a]acrossfade=d={td}:c1=qsin:c2=qsin[ax1]")
+    for i in range(2, len(pieces)):
+        offset += durs[i - 1] - td
+        vf.append(f"[vx{i-1}][{i}:v]xfade=transition={trans}:duration={td}:offset={offset:.3f}[vx{i}]")
+        af.append(f"[ax{i-1}][{i}:a]acrossfade=d={td}:c1=qsin:c2=qsin[ax{i}]")
+    out = OUT / f"{int(time.time())}_transition.mp4"
+    run(cmd + ["-filter_complex", ";".join(vf + af), "-map", f"[vx{len(pieces)-1}]",
+               "-map", f"[ax{len(pieces)-1}]", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+               "-movflags", "+faststart", str(out)])
+    print(f"转场大全：{name}，{len(pieces)} 条素材拼接", flush=True)
+    return [str(out)]
+
+TEXT_ANIMS = ["淡入淡出", "上浮入场", "打字机", "逐字出现", "缩放弹入", "左滑入场", "描边闪烁", "底部升起"]
+
+def _ass_anim_text(text, anim, dur):
+    t = text.replace("\\", "").replace("{", "").replace("}", "")
+    if anim == "淡入淡出": return r"{\fad(400,400)}" + t
+    if anim == "上浮入场": return r"{\move(360,900,360,760,0,600)\fad(300,300)}" + t
+    if anim == "左滑入场": return r"{\move(-200,760,360,760,0,500)\fad(200,300)}" + t
+    if anim == "底部升起": return r"{\move(360,1320,360,1080,0,600)\fad(200,300)}" + t
+    if anim == "缩放弹入": return r"{\fscx20\fscy20\t(0,350,\fscx110\fscy110)\t(350,500,\fscx100\fscy100)\fad(100,300)}" + t
+    if anim == "描边闪烁": return r"{\bord6\t(0,500,\bord1)\t(500,1000,\bord6)\fad(200,300)}" + t
+    if anim in ("打字机", "逐字出现"):
+        per = max(6, int(dur * 70 / max(1, len(t))))
+        return "".join(r"{\alpha&HFF&\t(%d,%d,\alpha&H00&)}%s" % (i * per * 10, i * per * 10 + 120, ch)
+                       for i, ch in enumerate(t))
+    return t
+
+def op_text_animation(path, opts):
+    """文字动画：标题文字动画入场（参数栏填文字，预设选动画）。"""
+    anim = _preset(opts, "淡入淡出")
+    text = str(opts.get("subtitle") or opts.get("param") or "精彩标题").strip() or "精彩标题"
+    if anim in TEXT_ANIMS and text == anim: text = "精彩标题"
+    dur, end = _cap_end(path, opts)
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    ass = TMP / f"tanm_{int(time.time()*1000)}.ass"
+    head = ("[Script Info]\nScriptType: v4.00+\n" f"PlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Microsoft YaHei,64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,4,0,5,24,24,0,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    body = f"Dialogue: 0,{_ass_time(0)},{_ass_time(end)},Default,,0,0,0,,{_ass_anim_text(text, anim, end)}\n"
+    ass.write_text(head + body, encoding="utf-8")
+    print(f"文字动画：{anim}「{text}」", flush=True)
+    return _apply_vf(path, opts, f"ass='{_esc(str(ass))}'", "text_anim")
+
+def _overlay_pos(pos):
+    return {"左上": "24:24", "右上": "W-w-24:24", "左下": "24:H-h-24", "右下": "W-w-24:H-h-24",
+            "居中": "(W-w)/2:(H-h)/2", "顶部居中": "(W-w)/2:24", "底部居中": "(W-w)/2:H-h-24"}.get(pos, "W-w-24:H-h-24")
+
+def op_sticker_overlay(path, opts):
+    """贴纸水印：图片贴到画面角落（图片栏选图，预设选位置，参数填宽度占比%）。"""
+    img = opts.get("image_path") or ""
+    if not img or not Path(img).exists(): raise ValueError("请在图片/音频文件栏选择贴纸图片")
+    pos = _preset(opts, "右下")
+    try: pct = max(5, min(80, float(opts.get("param") or 22)))
+    except Exception: pct = 22
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); sw = int(w * pct / 100)
+    info = probe(path); dur, end = _cap_end(path, opts)
+    fc = (f"[0:v]{ratio_filter(opts.get('ratio', '9:16'))}[bg];"
+          f"[1:v]scale={sw}:-1,format=rgba,colorchannelmixer=aa=0.92[st];"
+          f"[bg][st]overlay={_overlay_pos(pos)}:format=auto,fps=30,format=yuv420p[vout]")
+    out = OUT / f"{int(time.time())}_sticker.mp4"
+    cmd = ["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path), "-loop", "1", "-i", str(img),
+           "-filter_complex", fc, "-map", "[vout]"]
+    if info.get("has_audio"): cmd += ["-map", "0:a:0", "-af", f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000"]
+    else: cmd += ["-f", "lavfi", "-t", f"{end:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "2:a:0"]
+    cmd += ["-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
+    run(cmd); print(f"贴纸水印：{pos}，宽 {pct:.0f}%", flush=True)
+    return [str(out)]
+
+def op_pip_overlay(items, opts):
+    """画中画：第二条素材小窗叠到主画面（预设选位置）。"""
+    if len(items) < 2: raise ValueError("画中画至少要 2 条素材（主画面+小窗）")
+    main, sub = items[0]["path"], items[1]["path"]
+    pos = _preset(opts, "右下")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); sw = int(w * 0.36)
+    dur, end = _cap_end(main, opts)
+    fc = (f"[0:v]{ratio_filter(opts.get('ratio', '9:16'))}[bg];"
+          f"[1:v]scale={sw}:-2,pad=iw+8:ih+8:4:4:white[fg];"
+          f"[bg][fg]overlay={_overlay_pos(pos)}:format=auto,fps=30,format=yuv420p[vout]")
+    out = OUT / f"{int(time.time())}_pip.mp4"
+    run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(main),
+         "-stream_loop", "-1", "-i", str(sub), "-filter_complex", fc,
+         "-map", "[vout]", "-map", "0:a:0", "-af", f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000",
+         "-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+    print(f"画中画：小窗在{pos}", flush=True)
+    return [str(out)]
+
+def op_canvas_fill(path, opts):
+    """画布填充：横竖转换时背景填充方式（模糊/纯色/镜像/黑边/放大裁切）。"""
+    mode = _preset(opts, "模糊背景")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    if mode == "模糊背景":
+        fc = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24[bg];"
+              f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
+              f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,format=yuv420p[vout]")
+        return _apply_vf(path, opts, fc, "canvas_blur")
+    if mode == "镜像填充":
+        fc = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},hflip,boxblur=12[bg];"
+              f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
+              f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,format=yuv420p[vout]")
+        return _apply_vf(path, opts, fc, "canvas_mirror")
+    color = {"纯色填充": "0x222233", "白边填充": "white", "黑边填充": "black"}.get(mode)
+    if color:
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:{color},fps=30,format=yuv420p[vout]"
+        return _apply_vf(path, opts, f"[0:v]{vf}", "canvas_pad")
+    print("画布填充：放大裁切", flush=True)
+    return _apply_vf(path, opts, "", "canvas_crop")
+
+def op_audio_waveform(path, opts):
+    """音频波形图：把声音画成波形视频（线条/柱状/频谱）。"""
+    mode = _preset(opts, "线条波形")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    dur, end = _cap_end(path, opts)
+    if mode == "频谱柱状":
+        fc = f"[0:a]showspectrum=s={w}x{h}:mode=combined:color=intensity:scale=log,format=yuv420p[vout]"
+    elif mode == "柱状波形":
+        fc = f"[0:a]showwaves=s={w}x{h//2}:mode=cline:colors=0xff8fb8,pad={w}:{h}:0:(oh-ih)/2:0x1a1a2e,format=yuv420p[vout]"
+    else:
+        fc = f"[0:a]showwaves=s={w}x{h//2}:mode=line:colors=0x5ec8e8,pad={w}:{h}:0:(oh-ih)/2:0x1a1a2e,format=yuv420p[vout]"
+    out = OUT / f"{int(time.time())}_waveform.mp4"
+    run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path), "-filter_complex", fc,
+         "-map", "[vout]", "-map", "0:a:0", "-af", f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000",
+         "-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+    print(f"音频波形图：{mode}", flush=True)
+    return [str(out)]
+
+def op_volume_envelope(path, opts):
+    """音量包络：音量随时间变化曲线。"""
+    mode = _preset(opts, "淡入淡出"); dur, end = _cap_end(path, opts)
+    afs = {
+        "淡入淡出": f"afade=t=in:d=1,afade=t=out:st={max(0, end-1):.2f}:d=1",
+        "开头渐强": "volume='min(1,t/3)':eval=frame",
+        "结尾渐弱": f"volume='max(0.1,1-max(0,t-{max(0, end-3):.2f})/3)':eval=frame",
+        "中间压低": f"volume='if(between(t,{end*0.35:.2f},{end*0.65:.2f}),0.35,1)':eval=frame",
+        "呼吸起伏": "volume='0.75+0.25*sin(2*PI*t/4)':eval=frame",
+        "整体放大": "volume=1.6,alimiter=limit=0.95",
+        "整体减小": "volume=0.5",
+    }
+    af = afs.get(mode, afs["淡入淡出"]) + f",apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000"
+    print(f"音量包络：{mode}", flush=True)
+    return _apply_vf(path, opts, "", "volume_env", af=af)
+
+def _atempo_chain(sp):
+    chain = []
+    while sp > 2.0: chain.append("atempo=2.0"); sp /= 2.0
+    while sp < 0.5: chain.append("atempo=0.5"); sp /= 0.5
+    chain.append(f"atempo={sp:.3f}")
+    return ",".join(chain)
+
+def op_speed_curve(path, opts):
+    """变速曲线：分段变速（先慢后快/中间慢动作等），音画同步。"""
+    mode = _preset(opts, "中间慢动作"); dur, end = _cap_end(path, opts)
+    curves = {"先慢后快": [0.6, 1.0, 1.6], "先快后慢": [1.6, 1.0, 0.6],
+              "中间慢动作": [1.2, 0.4, 1.2], "中间快进": [0.8, 2.2, 0.8],
+              "顿挫卡点": [2.0, 0.5, 2.0], "全程慢动作": [0.5, 0.5, 0.5], "全程快进": [2.0, 2.0, 2.0]}
+    speeds = curves.get(mode, curves["中间慢动作"])
+    pieces = []; third = end / 3
+    for i, sp in enumerate(speeds):
+        piece = _seg(path, i * third, min(end, (i + 1) * third), dict(opts, subtitle=""), "curve")
+        outp = TMP / f"curve_sp_{int(time.time()*1000)}_{i}.mp4"
+        run(["ffmpeg", "-y", "-i", str(piece), "-vf", f"setpts=PTS/{sp:.3f},fps=30,format=yuv420p",
+             "-af", _atempo_chain(sp) + ",aresample=48000", "-c:v", "libx264", "-crf", "23",
+             "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(outp)])
+        pieces.append(outp)
+    out = OUT / f"{int(time.time())}_speed_curve.mp4"
+    concat_files(pieces, out, opts)
+    print(f"变速曲线：{mode}（{speeds}）", flush=True)
+    return [str(out)]
+
+FILTER_PACK = {
+    "冷白皮": "eq=brightness=.06:saturation=.92,colorbalance=bs=.06:rs=-.03",
+    "暖黄氛围": "colorbalance=rs=.16:gs=.06:bs=-.16,eq=saturation=1.1",
+    "青蓝冷调": "colorbalance=bs=.14:rs=-.08,eq=contrast=1.05",
+    "梦幻柔光": "gblur=sigma=1.2,eq=brightness=.05:saturation=1.05",
+    "高饱和": "eq=saturation=1.6:contrast=1.08",
+    "低饱和高级灰": "eq=saturation=.55:contrast=1.05:brightness=.02",
+    "锐化清晰": "unsharp=5:5:1.2:5:5:0.6",
+    "暗角聚焦": "vignette=PI/3.5",
+    "老电影": "hue=s=.35,noise=alls=14:allf=t,vignette=PI/4,eq=contrast=1.1",
+    "负片反转": "negate",
+    "浮雕": "edgedetect=mode=colormix:high=0.2",
+    "鱼眼": "lenscorrection=cx=0.5:cy=0.5:k1=-0.35:k2=0.1",
+    "镜像": "hflip",
+    "上下翻转": "vflip",
+    "旋转90度": "transpose=1",
+    "旋转270度": "transpose=2",
+    "黑白": "hue=s=0",
+    "怀旧棕褐": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
+    "霓虹描边": "edgedetect=mode=colormix:high=0.05,eq=saturation=1.8",
+    "像素风": "scale=iw/12:ih/12:flags=neighbor,scale=iw*12:ih*12:flags=neighbor",
+}
+
+def op_filter_pack(path, opts):
+    """滤镜大全：20 种一键滤镜。"""
+    name = _preset(opts, "冷白皮")
+    vf = FILTER_PACK.get(name)
+    if not vf: raise ValueError(f"没有这个滤镜：{name}。可选：{'、'.join(FILTER_PACK)}")
+    print(f"滤镜大全：{name}", flush=True)
+    return _apply_vf(path, opts, vf, "filter")
+
+def op_subtitle_animation(path, opts):
+    """字幕动画：字幕带动画入场烧录（淡入/上浮/逐字/弹入）。"""
+    anim = _preset(opts, "淡入淡出")
+    cues = get_transcript(path, opts)
+    if not cues: raise ValueError("没识别到字幕，先给字幕文件或换有口播的素材")
+    dur, end = _cap_end(path, opts)
+    cues = [(s, min(e, end), t) for s, e, t in cues if s < end]
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    ass = TMP / f"subanim_{int(time.time()*1000)}.ass"
+    head = ("[Script Info]\nScriptType: v4.00+\n" f"PlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Microsoft YaHei,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,4,0,2,24,24,80,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    lines = []
+    for s, e, t in cues:
+        a = anim if anim in TEXT_ANIMS else "淡入淡出"
+        lines.append(f"Dialogue: 0,{_ass_time(s)},{_ass_time(e)},Default,,0,0,0,,{_ass_anim_text(t, a, e - s)}")
+    ass.write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
+    print(f"字幕动画：{anim}，{len(cues)} 句", flush=True)
+    return _apply_vf(path, opts, f"ass='{_esc(str(ass))}'", "sub_anim")
+
+EXPORT_PRESETS = {
+    "抖音竖屏1080": (1080, 1920, 30, "18", "mp4"), "快手竖屏": (1080, 1920, 30, "20", "mp4"),
+    "小红书3比4": (1080, 1440, 30, "20", "mp4"), "B站横屏1080": (1920, 1080, 30, "18", "mp4"),
+    "4K超清": (2160, 3840, 30, "16", "mp4"), "720小文件": (720, 1280, 30, "28", "mp4"),
+    "方形1比1": (1080, 1080, 30, "20", "mp4"), "60帧流畅": (1080, 1920, 60, "18", "mp4"),
+}
+
+def op_export_preset(path, opts):
+    """导出规格：按平台规格转码（分辨率/帧率/码率）；含 GIF/仅音频/封面。"""
+    name = _preset(opts, "抖音竖屏1080"); dur, end = _cap_end(path, opts)
+    if name == "GIF动图":
+        out = OUT / f"{int(time.time())}_export.gif"
+        run(["ffmpeg", "-y", "-ss", "0", "-to", f"{min(end, 15):.2f}", "-i", str(path),
+             "-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse", str(out)])
+        print("导出规格：GIF动图", flush=True); return [str(out)]
+    if name == "仅音频MP3":
+        out = OUT / f"{int(time.time())}_export.mp3"
+        run(["ffmpeg", "-y", "-i", str(path), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(out)])
+        print("导出规格：仅音频MP3", flush=True); return [str(out)]
+    if name == "封面图":
+        out = OUT / f"{int(time.time())}_cover.jpg"
+        run(["ffmpeg", "-y", "-ss", f"{min(1.0, end / 2):.2f}", "-i", str(path), "-frames:v", "1",
+             "-vf", ratio_filter(opts.get("ratio", "9:16")), "-q:v", "2", str(out)])
+        print("导出规格：封面图", flush=True); return [str(out)]
+    spec = EXPORT_PRESETS.get(name)
+    if not spec: raise ValueError(f"没有这个规格：{name}。可选：{'、'.join(list(EXPORT_PRESETS) + ['GIF动图', '仅音频MP3', '封面图'])}")
+    w, h, fps, crf, ext = spec
+    out = OUT / f"{int(time.time())}_export.{ext}"
+    info = probe(path)
+    cmd = ["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path),
+           "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps},format=yuv420p",
+           "-map", "0:v:0"]
+    if info.get("has_audio"): cmd += ["-map", "0:a:0", "-af", "aresample=48000"]
+    cmd += ["-c:v", "libx264", "-crf", crf, "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
+    run(cmd); print(f"导出规格：{name} {w}x{h} {fps}fps", flush=True)
+    return [str(out)]
+
+def op_batch_export(items, opts):
+    """批量导出：每条素材一次导出多比例版本。"""
+    mode = _preset(opts, "竖屏+横屏+方形")
+    ratios = {"竖屏+横屏+方形": ["9:16", "16:9", "1:1"], "只竖屏": ["9:16"],
+              "竖屏+小红书": ["9:16", "4:5"], "全比例": ["9:16", "16:9", "1:1", "4:5"]}.get(mode, ["9:16", "16:9", "1:1"])
+    outs = []
+    for it in items[:10]:
+        dur, end = _cap_end(it["path"], opts)
+        for r in ratios:
+            out = OUT / f"{int(time.time())}_{Path(it['path']).stem[:16]}_{r.replace(':', 'x')}.mp4"
+            export_segment(it["path"], 0, end, dict(opts, ratio=r, subtitle=""), out)
+            outs.append(str(out))
+    print(f"批量导出：{len(items[:10])} 条 × {len(ratios)} 比例 = {len(outs)} 个文件", flush=True)
+    return outs
+
+def op_beat_montage(items, opts):
+    """卡点混剪：按 BPM 节拍网格切镜头拼接（预设选 BPM）。"""
+    bpm_name = _preset(opts, "120BPM")
+    try: bpm = float(re.sub(r"[^0-9.]", "", bpm_name) or 120)
+    except Exception: bpm = 120
+    bpm = max(60, min(180, bpm)); beat = 60.0 / bpm
+    total = max(6.0, float(opts.get("total_min") or 15)); total = min(total, 60)
+    pieces = []; cursor = {}; t = 0.0; i = 0
+    while t < total:
+        it = items[i % len(items)]; src = it["path"]; info = probe(src)
+        st = cursor.get(src, 0.0)
+        if st + beat * 2 > info["duration"]: st = 0.0
+        cursor[src] = st + beat * 2
+        pieces.append(_seg(src, st, min(info["duration"], st + beat * 2), dict(opts, subtitle=""), "beat"))
+        t += beat * 2; i += 1
+        if i > 60: break
+    out = OUT / f"{int(time.time())}_beat.mp4"
+    concat_files(pieces, out, dict(opts, transition="none"))
+    print(f"卡点混剪：{bpm:.0f}BPM，每 {beat*2:.2f} 秒一切，共 {len(pieces)} 镜", flush=True)
+    return [str(out)]
+
+def op_sfx_pack(path, opts):
+    """音效添加：合成音效混入（叮/扫过/鼓点/点击/弹出），参数填出现秒数。"""
+    name = _preset(opts, "叮咚提示")
+    try: at = max(0.0, float(opts.get("param") or 0.5))
+    except Exception: at = 0.5
+    dur, end = _cap_end(path, opts)
+    gens = {
+        "叮咚提示": "sine=frequency=1320:duration=0.6",
+        "扫过音效": "anoisesrc=duration=0.8:color=pink:amplitude=0.5",
+        "鼓点": "sine=frequency=90:duration=0.5",
+        "点击音": "sine=frequency=2200:duration=0.12",
+        "弹出音": "sine=frequency=660:duration=0.35",
+        "成功音": "sine=frequency=880:duration=0.8",
+    }
+    gen = gens.get(name, gens["叮咚提示"])
+    delay = int(at * 1000)
+    fc = (f"[1:a]afade=t=out:st=0.3:d=0.4,adelay={delay}|{delay},volume=0.7[sfx];"
+          f"[0:a][sfx]amix=inputs=2:duration=first:dropout_transition=0,aresample=48000[aout]")
+    out = OUT / f"{int(time.time())}_sfx.mp4"
+    run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path),
+         "-f", "lavfi", "-i", gen, "-filter_complex", fc, "-map", "0:v:0", "-map", "[aout]",
+         "-vf", ratio_filter(opts.get("ratio", "9:16")), "-t", f"{end:.3f}",
+         "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+    print(f"音效添加：{name} 在 {at:.1f} 秒", flush=True)
+    return [str(out)]
+
+def op_loop_music(path, opts):
+    """音乐循环：背景音乐循环铺满整条+淡入淡出（图片栏选音乐）。"""
+    music = opts.get("image_path") or ""
+    if not music or not Path(music).exists(): raise ValueError("请在图片/音频文件栏选择音乐文件")
+    dur, end = _cap_end(path, opts)
+    fc = (f"[1:a]atrim=0:{end:.3f},afade=t=in:d=1,afade=t=out:st={max(0, end-1.5):.2f}:d=1.5,volume=0.35[bg];"
+          f"[0:a][bg]amix=inputs=2:duration=first:dropout_transition=0,aresample=48000[aout]")
+    out = OUT / f"{int(time.time())}_loop_music.mp4"
+    run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path),
+         "-stream_loop", "-1", "-i", str(music), "-filter_complex", fc,
+         "-map", "0:v:0", "-map", "[aout]", "-vf", ratio_filter(opts.get("ratio", "9:16")),
+         "-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+    print("音乐循环：已铺满整条并淡入淡出", flush=True)
+    return [str(out)]
+
+def op_podcast_cut(path, opts):
+    """播客剪辑：剪静音+剪口头禅+响度统一一条龙。"""
+    o = dict(opts); files = None
+    try: files = op_silence_cut(path, o)
+    except Exception as e: print(f"播客剪辑：静音剪除跳过（{e}）", flush=True)
+    src = files[0] if files else path
+    try: files = op_filler_cut(src, o); src = files[0]
+    except Exception as e: print(f"播客剪辑：口头禅剪除跳过（{e}）", flush=True)
+    out = OUT / f"{int(time.time())}_podcast.mp4"
+    run(["ffmpeg", "-y", "-i", str(src), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+         "-movflags", "+faststart", str(out)])
+    print("播客剪辑：静音/口头禅/响度处理完成", flush=True)
+    return [str(out)]
+
+TEMPLATES = {
+    "带货口播": {"ratio": "9:16", "color": "vivid", "style": "大字描边", "transition": "dissolve"},
+    "探店美食": {"ratio": "9:16", "color": "暖阳午后", "style": "黄字黑边", "transition": "fade"},
+    "旅行vlog": {"ratio": "16:9", "color": "日系清新", "style": "极简小字", "transition": "fade"},
+    "知识分享": {"ratio": "9:16", "color": "清透人像", "style": "底部黑条", "transition": "fade"},
+    "产品展示": {"ratio": "1:1", "color": "黑金高级", "style": "极简小字", "transition": "dissolve"},
+    "情感故事": {"ratio": "4:5", "color": "港风复古", "style": "粉色少女", "transition": "fade"},
+    "电影短片": {"ratio": "16:9", "color": "电影感", "style": "极简小字", "transition": "fadeblack"},
+    "日常记录": {"ratio": "9:16", "color": "奶油柔光", "style": "粉色少女", "transition": "fade"},
+}
+
+def op_template_apply(items, opts):
+    """模板套用：短视频/长视频模板一键成片（比例+调色+字幕+转场）。"""
+    name = _preset(opts, "带货口播"); tpl = TEMPLATES.get(name)
+    if not tpl: raise ValueError(f"没有这个模板：{name}。可选：{'、'.join(TEMPLATES)}")
+    o = dict(opts); o["ratio"] = tpl["ratio"]; o["color_preset"] = tpl["color"]
+    trans = tpl["transition"]
+    pieces = []
+    for it in items[:10]:
+        dur, end = _cap_end(it["path"], opts)
+        piece = _seg(it["path"], 0, end, dict(o, subtitle=""), "tpl")
+        try:
+            cues = [(s, min(e, end), t) for s, e, t in get_transcript(it["path"], opts) if s < end]
+            if cues:
+                styled = TMP / f"tpl_sub_{int(time.time()*1000)}.mp4"
+                _burn_ass(piece, cues, o, styled, tpl["style"]); piece = styled
+        except Exception: pass
+        pieces.append(piece)
+    out = OUT / f"{int(time.time())}_template.mp4"
+    if len(pieces) > 1 and trans in ("fade", "dissolve"):
+        concat_files(pieces, out, dict(o, transition=trans))
+    elif len(pieces) > 1:
+        oo = dict(o); oo["preset"] = next((k for k, v in TRANSITIONS.items() if v == trans), "淡入淡出")
+        oo["dur_max"] = 999
+        fake = [{"path": str(p)} for p in pieces]
+        return op_transition_pack(fake, oo)
+    else:
+        shutil.copy2(pieces[0], out)
+    print(f"模板套用：{name}（{tpl['ratio']}）", flush=True)
+    return [str(out)]
+
+def op_media_info(items, opts):
+    """素材体检：批量检测时长/分辨率/帧率/音量并出报告。"""
+    rows = []
+    for it in items[:50]:
+        p = it["path"]; info = probe(p)
+        vol = ""
+        try:
+            r = subprocess.run([_ffmpeg_bin(), "-i", str(p), "-af", "volumedetect", "-f", "null", "-"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               creationflags=_NW, startupinfo=_SI)
+            m = re.search(r"mean_volume:\s*([-\d.]+) dB", r.stderr or "")
+            if m: vol = m.group(1) + "dB"
+        except Exception: pass
+        rows.append({"file": Path(p).name, "duration": round(info["duration"], 2),
+                     "width": info["width"], "height": info["height"], "fps": info["fps"],
+                     "has_audio": info["has_audio"], "mean_volume": vol,
+                     "bit_rate_kbps": int(info["bit_rate"] / 1000)})
+    out = OUT / f"{int(time.time())}_素材体检.json"
+    out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    txt = OUT / f"{int(time.time())}_素材体检.txt"
+    lines = ["素材体检报告", "=" * 40]
+    for r in rows:
+        lines.append(f"{r['file']}  {r['duration']}秒  {r['width']}x{r['height']}  {r['fps']}fps  "
+                     f"音频{'有' if r['has_audio'] else '无'}  平均音量{r['mean_volume'] or '未知'}  {r['bit_rate_kbps']}kbps")
+    txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"素材体检：{len(rows)} 条素材报告已生成", flush=True)
+    return [str(txt), str(out)]
+
+def _frame_avg_rgb(path, t=1.0):
+    raw = TMP / f"avg_{int(time.time()*1000)}.ppm"
+    run(["ffmpeg", "-y", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+         "-vf", "scale=64:64", str(raw)])
+    data = raw.read_bytes()
+    # 解析 P6 PPM
+    parts = data.split(b"\n", 3)
+    pix = parts[3] if len(parts) > 3 else b""
+    n = max(1, len(pix) // 3)
+    r = sum(pix[0::3]) / n; g = sum(pix[1::3]) / n; b = sum(pix[2::3]) / n
+    return r, g, b
+
+def op_auto_color(path, opts):
+    """自动调色：分析画面平均亮度/色彩自动校正曝光与饱和。"""
+    r, g, b = _frame_avg_rgb(path)
+    lum = (r + g + b) / 3
+    bright = max(-0.18, min(0.18, (128 - lum) / 700))
+    sat = 1.12 if max(r, g, b) - min(r, g, b) < 28 else 1.02
+    vf = f"eq=brightness={bright:.3f}:contrast=1.06:saturation={sat:.2f},colorbalance=rs={(g-r)/900:.3f}:bs={(g-b)/900:.3f}"
+    print(f"自动调色：平均亮度 {lum:.0f}，亮度校正 {bright:+.3f}", flush=True)
+    return _apply_vf(path, opts, vf, "auto_color")
+
+def op_white_balance(path, opts):
+    """白平衡校正：灰世界自动校正偏色（或选冷/暖）。"""
+    mode = _preset(opts, "自动校正")
+    if mode == "偏冷修正":
+        vf = "colorbalance=rs=.10:bs=-.10"
+    elif mode == "偏暖修正":
+        vf = "colorbalance=rs=-.10:bs=.10"
+    else:
+        r, g, b = _frame_avg_rgb(path)
+        vf = f"colorbalance=rs={max(-.25, min(.25, (g-r)/500)):.3f}:gs=0:bs={max(-.25, min(.25, (g-b)/500)):.3f}"
+        print(f"白平衡：平均 RGB {r:.0f}/{g:.0f}/{b:.0f} 自动校正", flush=True)
+    return _apply_vf(path, opts, vf, "white_balance")
+
+def op_cover_make(path, opts):
+    """封面制作：抽帧+大标题+描边出封面图（参数填标题）。"""
+    title = str(opts.get("subtitle") or opts.get("param") or "精彩内容").strip() or "精彩内容"
+    style = _preset(opts, "大字标题")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    dur, end = _cap_end(path, opts)
+    tf = TMP / f"cover_{int(time.time()*1000)}.txt"; tf.write_text(title, encoding="utf-8")
+    size = 92 if style == "大字标题" else 64
+    y = "(h-text_h)/2" if style != "底部标题" else "h-260"
+    vf = (ratio_filter(opts.get("ratio", "9:16")) +
+          f",drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={size}:fontcolor=white:"
+          f"borderw=6:bordercolor=black:x=(w-text_w)/2:y={y}")
+    out = OUT / f"{int(time.time())}_cover.jpg"
+    run(["ffmpeg", "-y", "-ss", f"{min(1.0, end/2):.2f}", "-i", str(path), "-frames:v", "1",
+         "-vf", vf, "-q:v", "2", str(out)])
+    print(f"封面制作：「{title}」", flush=True)
+    return [str(out)]
+
+def op_mask_shape(path, opts):
+    """形状蒙版：圆形/圆角/电影黑边等形状裁切+模糊背景。"""
+    mode = _preset(opts, "圆形蒙版")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    if mode == "电影黑边":
+        bar = int(h * 0.11)
+        vf = f"drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill"
+        return _apply_vf(path, opts, vf, "mask_cinema")
+    if mode == "左右竖条":
+        bar = int(w * 0.12)
+        vf = f"drawbox=x=0:y=0:w={bar}:h=ih:color=black:t=fill,drawbox=x=iw-{bar}:y=0:w={bar}:h=ih:color=black:t=fill"
+        return _apply_vf(path, opts, vf, "mask_bars")
+    if mode == "圆角矩形":
+        expr = "if(lt(abs(X-W/2),W/2-90)*lt(abs(Y-H/2),H/2-90),255,if(lt(pow(abs(X-W/2)-(W/2-90),2)+pow(abs(Y-H/2)-(H/2-90),2),8100),255,0))"
+    else:  # 圆形蒙版
+        expr = "if(lt(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2-20,2)),255,0)"
+    fc = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24[bg];"
+          f"[b]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=rgba,"
+          f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expr}'[fg];"
+          f"[bg][fg]overlay=0:0,fps=30,format=yuv420p[vout]")
+    print(f"形状蒙版：{mode}", flush=True)
+    return _apply_vf(path, opts, fc, "mask_shape")
+
+def op_video_denoise(path, opts):
+    """画面降噪：去除噪点雪花（轻/中/强）。"""
+    mode = _preset(opts, "中等降噪")
+    vf = {"轻度降噪": "hqdn3d=2:1.5:3:2.25", "中等降噪": "hqdn3d=5:4:7:5",
+          "强力降噪": "hqdn3d=10:8:14:10,unsharp=5:5:0.6"}.get(mode, "hqdn3d=5:4:7:5")
+    print(f"画面降噪：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "vdenoise")
+
+def op_upscale(path, opts):
+    """清晰放大：放大到 1080 宽+锐化（非 AI 超分）。"""
+    mode = _preset(opts, "放大到1080")
+    tw = {"放大到720": 720, "放大到1080": 1080, "放大到1440": 1440}.get(mode, 1080)
+    info = probe(path); dur, end = _cap_end(path, opts)
+    out = OUT / f"{int(time.time())}_upscale.mp4"
+    cmd = ["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path),
+           "-vf", f"scale={tw}:-2:flags=lanczos,unsharp=5:5:0.9:5:5:0.4,fps=30,format=yuv420p",
+           "-map", "0:v:0"]
+    if info.get("has_audio"): cmd += ["-map", "0:a:0", "-af", "aresample=48000"]
+    cmd += ["-c:v", "libx264", "-crf", "20", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
+    run(cmd); print(f"清晰放大：宽 {tw}px", flush=True)
+    return [str(out)]
+
+def op_frame_interpolate(path, opts):
+    """补帧流畅：插帧到 60fps。"""
+    mode = _preset(opts, "补到60帧"); fps = 60 if "60" in mode else 48
+    print(f"补帧流畅：{fps}fps", flush=True)
+    return _apply_vf(path, opts, f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1", "interp")
+
+def op_voice_change(path, opts):
+    """变声：萝莉/大叔/机器人/电话音。"""
+    mode = _preset(opts, "萝莉音"); dur, end = _cap_end(path, opts)
+    afs = {"萝莉音": "asetrate=48000*1.35,aresample=48000,atempo=0.74",
+           "大叔音": "asetrate=48000*0.72,aresample=48000,atempo=1.39",
+           "机器人": "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75,aresample=48000",
+           "电话音": "highpass=f=400,lowpass=f=3000,aresample=48000",
+           "回声": "aecho=0.8:0.85:60:0.4,aresample=48000"}
+    af = afs.get(mode, afs["萝莉音"]) + f",apad=whole_dur={end:.3f},atrim=0:{end:.3f}"
+    print(f"变声：{mode}", flush=True)
+    return _apply_vf(path, opts, "", "voice", af=af)
+
+def op_audio_effect(path, opts):
+    """音频特效：混响/空旷/浴室/收音机。"""
+    mode = _preset(opts, "混响"); dur, end = _cap_end(path, opts)
+    afs = {"混响": "aecho=0.8:0.9:1000:0.3",
+           "空旷大厅": "aecho=0.8:0.9:1000|1800:0.3|0.25",
+           "浴室": "aecho=0.8:0.88:60:0.4",
+           "收音机": "highpass=f=300,lowpass=f=4000,acompressor",
+           "低音增强": "bass=g=8:f=110",
+           "高音明亮": "treble=g=6:f=6000"}
+    af = afs.get(mode, afs["混响"]) + f",aresample=48000,apad=whole_dur={end:.3f},atrim=0:{end:.3f}"
+    print(f"音频特效：{mode}", flush=True)
+    return _apply_vf(path, opts, "", "audio_fx", af=af)
+
+def op_contact_sheet(items, opts):
+    """素材拼图：多条素材抽帧拼成一张预览图。"""
+    frames = []
+    for it in items[:16]:
+        info = probe(it["path"])
+        f = TMP / f"sheet_{int(time.time()*1000)}_{len(frames)}.jpg"
+        run(["ffmpeg", "-y", "-ss", f"{min(1.0, info['duration']/2):.2f}", "-i", str(it["path"]),
+             "-frames:v", "1", "-vf", "scale=360:640:force_original_aspect_ratio=increase,crop=360:640", "-q:v", "3", str(f)])
+        frames.append(f)
+    if not frames: raise ValueError("没有素材")
+    cols = 4 if len(frames) > 4 else len(frames); rows = math.ceil(len(frames) / cols)
+    cmd = ["ffmpeg", "-y"]
+    for f in frames: cmd += ["-i", str(f)]
+    ins = "".join(f"[{i}:v]" for i in range(len(frames)))
+    layout = "|".join(f"{(i % cols) * 364}_{(i // cols) * 644}" for i in range(len(frames)))
+    fc = f"{ins}xstack=inputs={len(frames)}:layout={layout}[vout]"
+    out = OUT / f"{int(time.time())}_contact_sheet.jpg"
+    run(cmd + ["-filter_complex", fc, "-map", "[vout]", "-frames:v", "1", "-q:v", "2", str(out)])
+    print(f"素材拼图：{len(frames)} 张拼成预览图", flush=True)
+    return [str(out)]
+
+def op_region_mosaic(path, opts):
+    """区域马赛克：遮挡画面某区域（上/中/下/全屏模糊）。"""
+    mode = _preset(opts, "底部区域")
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    regions = {"顶部区域": (0, 0, w, h // 4), "中间区域": (0, h * 3 // 8, w, h // 4),
+               "底部区域": (0, h * 3 // 4, w, h // 4), "全屏模糊": (0, 0, w, h)}
+    x, y, rw, rh = regions.get(mode, regions["底部区域"])
+    if mode == "全屏模糊":
+        return _apply_vf(path, opts, "boxblur=18", "mosaic")
+    fc = (f"[0:v]{ratio_filter(opts.get('ratio', '9:16'))},split[a][b];"
+          f"[b]crop={rw}:{rh}:{x}:{y},scale=iw/16:ih/16:flags=neighbor,scale={rw}:{rh}:flags=neighbor[mos];"
+          f"[a][mos]overlay={x}:{y},fps=30,format=yuv420p[vout]")
+    print(f"区域马赛克：{mode}", flush=True)
+    return _apply_vf(path, opts, fc, "mosaic")
+
+def op_progress_bar(path, opts):
+    """进度条：底部播放进度条+百分比区域。"""
+    mode = _preset(opts, "粉色进度条"); dur, end = _cap_end(path, opts)
+    color = {"粉色进度条": "0xff8fb8", "蓝色进度条": "0x5ec8e8", "白色进度条": "white"}.get(mode, "0xff8fb8")
+    vf = (f"drawbox=x=0:y=ih-14:w=iw:h=14:color=black@0.45:t=fill,"
+          f"drawbox=x=0:y=ih-14:w='iw*t/{end:.2f}':h=14:color={color}:t=fill")
+    print(f"进度条：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "progress")
+
+def op_compare_split(items, opts):
+    """前后对比：两条素材左右分屏对比（参数填左/右标签）。"""
+    if len(items) < 2: raise ValueError("前后对比要 2 条素材")
+    w, h = RATIOS.get(opts.get("ratio", "16:9"), (1280, 720))
+    hw = w // 2; dur, end = _cap_end(items[0]["path"], opts)
+    fc = (f"[0:v]scale={hw}:{h}:force_original_aspect_ratio=increase,crop={hw}:{h},fps=30[l];"
+          f"[1:v]scale={hw}:{h}:force_original_aspect_ratio=increase,crop={hw}:{h},fps=30[r];"
+          f"[l][r]hstack=inputs=2,format=yuv420p[vout]")
+    out = OUT / f"{int(time.time())}_compare.mp4"
+    run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(items[0]["path"]),
+         "-stream_loop", "-1", "-i", str(items[1]["path"]), "-filter_complex", fc,
+         "-map", "[vout]", "-map", "0:a:0", "-af", f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000",
+         "-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
+    print("前后对比：左右分屏完成", flush=True)
+    return [str(out)]
+
+def op_reverse_video(path, opts):
+    """倒放：画面和声音一起倒放。"""
+    dur, end = _cap_end(path, opts)
+    print("倒放：生成中", flush=True)
+    return _apply_vf(path, opts, "reverse", "reverse", af=f"areverse,aresample=48000,apad=whole_dur={end:.3f},atrim=0:{end:.3f}")
+
+def op_rotate_flip(path, opts):
+    """旋转翻转：90/180/270 度与镜像。"""
+    mode = _preset(opts, "旋转90度")
+    vf = {"旋转90度": "transpose=1", "旋转180度": "hflip,vflip", "旋转270度": "transpose=2",
+          "水平镜像": "hflip", "垂直翻转": "vflip"}.get(mode, "transpose=1")
+    print(f"旋转翻转：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "rotate")
+
+NEW_OPS = {
+    "transition_pack": ("items", op_transition_pack), "text_animation": ("path", op_text_animation),
+    "sticker_overlay": ("path", op_sticker_overlay), "pip_overlay": ("items", op_pip_overlay),
+    "canvas_fill": ("path", op_canvas_fill), "audio_waveform": ("path", op_audio_waveform),
+    "volume_envelope": ("path", op_volume_envelope), "speed_curve": ("path", op_speed_curve),
+    "filter_pack": ("path", op_filter_pack), "subtitle_animation": ("path", op_subtitle_animation),
+    "export_preset": ("path", op_export_preset), "batch_export": ("items", op_batch_export),
+    "beat_montage": ("items", op_beat_montage), "sfx_pack": ("path", op_sfx_pack),
+    "loop_music": ("path", op_loop_music), "podcast_cut": ("path", op_podcast_cut),
+    "template_apply": ("items", op_template_apply), "media_info": ("items", op_media_info),
+    "auto_color": ("path", op_auto_color), "white_balance": ("path", op_white_balance),
+    "cover_make": ("path", op_cover_make), "mask_shape": ("path", op_mask_shape),
+    "video_denoise": ("path", op_video_denoise), "upscale": ("path", op_upscale),
+    "frame_interpolate": ("path", op_frame_interpolate), "voice_change": ("path", op_voice_change),
+    "audio_effect": ("path", op_audio_effect), "contact_sheet": ("items", op_contact_sheet),
+    "region_mosaic": ("path", op_region_mosaic), "progress_bar": ("path", op_progress_bar),
+    "compare_split": ("items", op_compare_split), "reverse_video": ("path", op_reverse_video),
+    "rotate_flip": ("path", op_rotate_flip),
+}
+
+def _timeline_overlays(out, tl, opts):
+    """时间轴多轨：音频轨（配乐/音效定时混入）+ 贴纸轨（图片定时叠加）。"""
+    audios = tl.get("audios") or []; stickers = tl.get("stickers") or []
+    if not audios and not stickers: return out
+    dur = probe(out)["duration"]
+    cmd = ["ffmpeg", "-y", "-i", str(out)]
+    for a in audios: cmd += ["-i", str(a["file"])]
+    for s in stickers: cmd += ["-loop", "1", "-i", str(s["file"])]
+    fc = []; vlab = "0:v"
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    for i, s in enumerate(stickers):
+        idx = 1 + len(audios) + i; sw = int(w * float(s.get("scale") or 0.25))
+        fc.append(f"[{idx}:v]scale={sw}:-1,format=rgba[st{i}]")
+        fc.append(f"[{vlab}][st{i}]overlay={_overlay_pos(str(s.get('pos') or '右下'))}:"
+                  f"enable='between(t,{float(s.get('start') or 0):.2f},{float(s.get('end') or dur):.2f})'[vo{i}]")
+        vlab = f"vo{i}"
+    if vlab != "0:v": fc.append(f"[{vlab}]format=yuv420p[vout]"); vlab = "[vout]"
+    else: vlab = "0:v"
+    alab = "0:a"
+    if audios:
+        parts = ["[0:a]aresample=48000[amain]"]
+        for i, a in enumerate(audios):
+            delay = int(float(a.get("start") or 0) * 1000)
+            parts.append(f"[{1+i}:a]aresample=48000,volume={float(a.get('volume') or 0.4):.2f},"
+                         f"adelay={delay}|{delay}[aa{i}]")
+        ins = "[amain]" + "".join(f"[aa{i}]" for i in range(len(audios)))
+        parts.append(f"{ins}amix=inputs={1+len(audios)}:duration=first:dropout_transition=0[aout]")
+        fc += parts; alab = "[aout]"
+    out2 = OUT / f"{int(time.time())}_timeline_tracks.mp4"
+    cmd += ["-filter_complex", ";".join(fc), "-map", vlab, "-map", alab,
+            "-t", f"{dur:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(out2)]
+    run(cmd)
+    print(f"时间轴多轨：音频轨 {len(audios)} 条，贴纸轨 {len(stickers)} 条", flush=True)
+    return out2
+
 
 def do_op(payload):
     opts = payload.get("options", {}); _set_out(opts); op = opts.get("op") or ""; items = payload.get("items", [])
@@ -4205,6 +4987,9 @@ def do_op(payload):
     if op == "audio_denoise": return op_audio_denoise(path, opts)
     if op == "lut_apply": return op_lut_apply(path, opts)
     if op == "auto_music": return op_auto_music(path, opts)
+    if op in NEW_OPS:
+        kind, fn = NEW_OPS[op]
+        return fn(items, opts) if kind == "items" else fn(path, opts)
     if op == "compress":
         o = dict(opts); o["quality"] = "small"; return [str(export_segment(path, 0, probe(path)["duration"], o, OUT / f"{int(time.time())}_compress.mp4"))]
     raise ValueError(f"未实现的操作：{op}")

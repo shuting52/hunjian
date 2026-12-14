@@ -9,7 +9,7 @@ import license_core
 import update_check
 from version import APP_VERSION
 from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRect
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QShortcut, QKeySequence
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
@@ -76,6 +76,41 @@ CARDS = [
     ("画面防抖", "稳定手持晃动画面", "op", "stabilize", "pro"),
     ("人声降噪", "去底噪人声更干净", "op", "audio_denoise", "pro"),
     ("LUT调色", "套用.cube调色文件", "op", "lut_apply", "pro"),
+    ("转场大全", "38种转场拼接素材", "op", "transition_pack", "pro"),
+    ("文字动画", "标题文字动画入场", "op", "text_animation", "pro"),
+    ("贴纸水印", "图片贴纸贴到画面", "op", "sticker_overlay", "pro"),
+    ("画中画", "第二条素材小窗叠加", "op", "pip_overlay", "pro"),
+    ("画布填充", "横竖转换背景填充", "op", "canvas_fill", "pro"),
+    ("音频波形图", "声音画成波形视频", "op", "audio_waveform", "pro"),
+    ("音量包络", "音量随时间变化", "op", "volume_envelope", "pro"),
+    ("变速曲线", "分段变速慢动作", "op", "speed_curve", "pro"),
+    ("滤镜大全", "20种一键滤镜", "op", "filter_pack", "pro"),
+    ("字幕动画", "字幕动画入场烧录", "op", "subtitle_animation", "pro"),
+    ("导出规格", "抖音B站小红书规格", "op", "export_preset", "pro"),
+    ("批量导出", "一次导出多比例", "op", "batch_export", "pro"),
+    ("卡点混剪", "按BPM节拍切镜头", "op", "beat_montage", "pro"),
+    ("音效添加", "叮咚扫过鼓点音效", "op", "sfx_pack", "pro"),
+    ("音乐循环", "背景音乐循环铺满", "op", "loop_music", "pro"),
+    ("播客剪辑", "剪静音口头禅统一响度", "op", "podcast_cut", "pro"),
+    ("模板套用", "带货探店旅行模板", "op", "template_apply", "pro"),
+    ("素材体检", "批量检测素材信息", "op", "media_info", "pro"),
+    ("自动调色", "自动校正曝光色彩", "op", "auto_color", "pro"),
+    ("白平衡", "校正画面偏色", "op", "white_balance", "pro"),
+    ("封面制作", "抽帧加大标题封面", "op", "cover_make", "pro"),
+    ("形状蒙版", "圆形圆角电影黑边", "op", "mask_shape", "pro"),
+    ("画面降噪", "去除噪点雪花", "op", "video_denoise", "pro"),
+    ("清晰放大", "放大分辨率加锐化", "op", "upscale", "pro"),
+    ("补帧流畅", "插帧到60帧", "op", "frame_interpolate", "pro"),
+    ("变声", "萝莉大叔机器人音", "op", "voice_change", "pro"),
+    ("音频特效", "混响空旷收音机", "op", "audio_effect", "pro"),
+    ("素材拼图", "多素材抽帧拼预览", "op", "contact_sheet", "pro"),
+    ("区域马赛克", "遮挡画面某区域", "op", "region_mosaic", "pro"),
+    ("进度条", "底部播放进度条", "op", "progress_bar", "pro"),
+    ("前后对比", "两条素材左右对比", "op", "compare_split", "pro"),
+    ("倒放", "画面声音一起倒放", "op", "reverse_video", "pro"),
+    ("旋转翻转", "旋转90镜像翻转", "op", "rotate_flip", "pro"),
+    ("素材库", "查看已导入素材信息", "dialog", "mediabin", "pro"),
+    ("快捷键", "查看全部快捷键", "dialog", "shortcuts", "pro"),
 ]
 CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
 
@@ -507,7 +542,33 @@ class ModuleDialog(QDialog):
                         "subtitle_style": list(core.SUBTITLE_STYLES),
                         "preset_apply": [p["name"] for p in core.list_presets()],
                         "keyframe_motion": ["推近", "拉远", "左移", "右移"],
-                        "speed": ["0.5", "0.75", "1.25", "1.5", "2"]}
+                        "speed": ["0.5", "0.75", "1.25", "1.5", "2"],
+                        "transition_pack": list(core.TRANSITIONS),
+                        "text_animation": core.TEXT_ANIMS,
+                        "sticker_overlay": ["右下", "左上", "右上", "左下", "居中", "顶部居中", "底部居中"],
+                        "pip_overlay": ["右下", "左上", "右上", "左下", "居中"],
+                        "canvas_fill": ["模糊背景", "镜像填充", "纯色填充", "白边填充", "黑边填充", "放大裁切"],
+                        "audio_waveform": ["线条波形", "柱状波形", "频谱柱状"],
+                        "volume_envelope": ["淡入淡出", "开头渐强", "结尾渐弱", "中间压低", "呼吸起伏", "整体放大", "整体减小"],
+                        "speed_curve": ["中间慢动作", "先慢后快", "先快后慢", "中间快进", "顿挫卡点", "全程慢动作", "全程快进"],
+                        "filter_pack": list(core.FILTER_PACK),
+                        "subtitle_animation": core.TEXT_ANIMS,
+                        "export_preset": list(core.EXPORT_PRESETS) + ["GIF动图", "仅音频MP3", "封面图"],
+                        "batch_export": ["竖屏+横屏+方形", "只竖屏", "竖屏+小红书", "全比例"],
+                        "beat_montage": ["90BPM", "100BPM", "120BPM", "140BPM", "160BPM"],
+                        "sfx_pack": ["叮咚提示", "扫过音效", "鼓点", "点击音", "弹出音", "成功音"],
+                        "template_apply": list(core.TEMPLATES),
+                        "white_balance": ["自动校正", "偏冷修正", "偏暖修正"],
+                        "cover_make": ["大字标题", "底部标题", "居中标题"],
+                        "mask_shape": ["圆形蒙版", "圆角矩形", "电影黑边", "左右竖条"],
+                        "video_denoise": ["轻度降噪", "中等降噪", "强力降噪"],
+                        "upscale": ["放大到1080", "放大到720", "放大到1440"],
+                        "frame_interpolate": ["补到60帧", "补到48帧"],
+                        "voice_change": ["萝莉音", "大叔音", "机器人", "电话音", "回声"],
+                        "audio_effect": ["混响", "空旷大厅", "浴室", "收音机", "低音增强", "高音明亮"],
+                        "region_mosaic": ["底部区域", "顶部区域", "中间区域", "全屏模糊"],
+                        "progress_bar": ["粉色进度条", "蓝色进度条", "白色进度条"],
+                        "rotate_flip": ["旋转90度", "旋转180度", "旋转270度", "水平镜像", "垂直翻转"]}
         self.preset.addItems(_preset_opts.get(value, []))
         self.param = QLineEdit(); self.param.setPlaceholderText("参数（如倍速/运镜方式，可空）")
         r = QHBoxLayout(); r.addWidget(self.preset); r.addWidget(self.param)
@@ -1140,7 +1201,9 @@ def check_model_on_start(win):
 # ---------------- 简单/完整模式状态 ----------------
 SIMPLE_CARDS = ["简易混剪", "替换插入混剪", "时间轴编辑", "字幕编辑",
                 "逐字稿剪辑", "剪口头禅", "自动配乐", "字幕选段",
-                "静音剪除", "长视频切片", "字幕生成校正", "主题成片", "无损快剪"]
+                "静音剪除", "长视频切片", "字幕生成校正", "主题成片", "无损快剪",
+                "转场大全", "文字动画", "滤镜大全", "模板套用", "卡点混剪",
+                "封面制作", "导出规格", "画布填充", "贴纸水印"]
 def load_ui_mode():
     try:
         mode = json.loads((BASE_DIR / "ui_state.json").read_text(encoding="utf-8")).get("mode")
@@ -1196,6 +1259,51 @@ class _FnWorker(QThread):
         try: self.done.emit(self.fn())
         except Exception as e: self.failed.emit(str(e))
 
+class MediaBinDialog(QDialog):
+    """素材库：已导入素材一览（时长/分辨率/帧率），双击用系统播放器打开。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("素材库"); self.resize(900, 560)
+        lay = QVBoxLayout(self)
+        items = getattr(parent, "items", []) or []
+        lay.addWidget(QLabel(f"已导入 {len(items)} 条素材（双击打开预览）"))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["文件名", "时长(秒)", "分辨率", "帧率", "路径"])
+        self.table.setColumnWidth(0, 260); self.table.setColumnWidth(4, 340)
+        for it in items:
+            row = self.table.rowCount(); self.table.insertRow(row)
+            vals = [it.get("name") or Path(it["path"]).name, f"{float(it.get('duration') or 0):.1f}",
+                    f"{it.get('width', 0)}x{it.get('height', 0)}", str(it.get("fps", "")), it["path"]]
+            for c, v in enumerate(vals): self.table.setItem(row, c, QTableWidgetItem(str(v)))
+        self.table.doubleClicked.connect(self._open)
+        lay.addWidget(self.table)
+        b = QPushButton("关闭"); b.clicked.connect(self.accept); lay.addWidget(b)
+    def _open(self, idx):
+        item = self.table.item(idx.row(), 4)
+        if item: QDesktopServices.openUrl(QUrl.fromLocalFile(item.text()))
+
+class ShortcutsDialog(QDialog):
+    """快捷键说明。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("快捷键"); self.resize(520, 480)
+        lay = QVBoxLayout(self)
+        text = QTextEdit(); text.setReadOnly(True)
+        text.setPlainText(
+            "主窗口\n"
+            "Ctrl+O  选择文件夹导入素材\n"
+            "Ctrl+T  打开时间轴编辑\n"
+            "Ctrl+E  开始工作（导出）\n"
+            "Esc     停止工作\n"
+            "Ctrl+1~7 切换功能分类\n\n"
+            "时间轴编辑\n"
+            "Ctrl+Z  撤销一步\n"
+            "Ctrl+S  保存工程\n"
+            "Ctrl+Enter 导出成片\n"
+            "Delete  删除选中片段\n\n"
+            "说明：时间轴每 15 秒自动保存恢复文件，"
+            "下次打开时间轴会自动恢复上次内容。")
+        lay.addWidget(text)
+        b = QPushButton("关闭"); b.clicked.connect(self.accept); lay.addWidget(b)
+
 class TimelineDialog(QDialog):
     """可编辑时间轴：片段排序/删段/改起止/文字/调色/变速，文字轨，工程保存/打开，导出成片。"""
     def __init__(self, parent):
@@ -1220,9 +1328,20 @@ class TimelineDialog(QDialog):
         r = QHBoxLayout()
         b = QPushButton("加文字"); b.clicked.connect(lambda: self._add_text()); r.addWidget(b)
         b = QPushButton("删文字"); b.clicked.connect(lambda: self.texts.removeRow(self.texts.currentRow())); r.addWidget(b)
+        lay.addWidget(QLabel("音频轨（配乐/音效：文件、开始秒、音量）与贴纸轨（图片、开始、结束、位置）"))
+        self.audios = QTableWidget(0, 3); self.audios.setHorizontalHeaderLabels(["音频文件", "开始(秒)", "音量"])
+        self.audios.setColumnWidth(0, 420); self.audios.setMaximumHeight(80); lay.addWidget(self.audios)
+        self.stickers = QTableWidget(0, 4); self.stickers.setHorizontalHeaderLabels(["贴纸图片", "开始(秒)", "结束(秒)", "位置"])
+        self.stickers.setColumnWidth(0, 420); self.stickers.setMaximumHeight(80); lay.addWidget(self.stickers)
+        r2 = QHBoxLayout()
+        for label, fn in [("加音频轨", self._add_audio), ("删音频轨", lambda: self.audios.removeRow(self.audios.currentRow())),
+                          ("加贴纸轨", self._add_sticker), ("删贴纸轨", lambda: self.stickers.removeRow(self.stickers.currentRow()))]:
+            b = QPushButton(label); b.clicked.connect(fn); r2.addWidget(b)
+        r2.addStretch(); lay.addLayout(r2)
         r.addWidget(QLabel("画面比例")); self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); r.addWidget(self.ratio)
         r.addWidget(QLabel("转场")); self.trans = QComboBox()
-        for lab, val in [("无", "none"), ("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]:
+        self.trans.addItem("无", "none")
+        for lab, val in core.TRANSITIONS.items():
             self.trans.addItem(lab, val)
         r.addWidget(self.trans); r.addStretch(); lay.addLayout(r)
         r = QHBoxLayout()
@@ -1237,6 +1356,40 @@ class TimelineDialog(QDialog):
         self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(120); lay.addWidget(self.logw)
         for it in getattr(parent, "items", []) or []:
             self._add_clip(it["path"])
+        # 自动保存/恢复（Editkin 工程恢复同类）
+        self._autosave_file = BASE_DIR / "timeline_autosave.json"
+        if self.table.rowCount() == 0 and self._autosave_file.exists():
+            try:
+                saved = json.loads(self._autosave_file.read_text(encoding="utf-8"))
+                if saved.get("clips"):
+                    self._load(saved); self.logw.append("已恢复上次自动保存的时间轴")
+            except Exception: pass
+        self._autosave_timer = QTimer(self); self._autosave_timer.setInterval(15000)
+        self._autosave_timer.timeout.connect(self._autosave); self._autosave_timer.start()
+        QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._undo)
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self._save_project)
+        QShortcut(QKeySequence("Ctrl+Return"), self).activated.connect(self._export)
+        QShortcut(QKeySequence("Delete"), self).activated.connect(self._del)
+    def _autosave(self):
+        try:
+            tl = self._timeline()
+            if tl["clips"]:
+                self._autosave_file.write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
+        except Exception: pass
+    def _add_audio(self, path=None, start=0.0, volume=0.4):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "选择音频", "", "音频 (*.mp3 *.wav *.m4a *.aac *.flac)")
+            if not path: return
+        row = self.audios.rowCount(); self.audios.insertRow(row)
+        for c, v in enumerate([path, f"{start:.2f}", str(volume)]):
+            self.audios.setItem(row, c, QTableWidgetItem(str(v)))
+    def _add_sticker(self, path=None, start=0.0, end=5.0, pos="右下"):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "选择贴纸图片", "", "图片 (*.png *.jpg *.jpeg *.webp)")
+            if not path: return
+        row = self.stickers.rowCount(); self.stickers.insertRow(row)
+        for c, v in enumerate([path, f"{start:.2f}", f"{end:.2f}", pos]):
+            self.stickers.setItem(row, c, QTableWidgetItem(str(v)))
     def _snapshot(self):
         self.history.append(json.dumps(self._timeline(), ensure_ascii=False))
         if len(self.history) > 30: self.history.pop(0)
@@ -1290,15 +1443,31 @@ class TimelineDialog(QDialog):
             g = lambda c: self.texts.item(r, c).text().strip() if self.texts.item(r, c) else ""
             if g(0):
                 texts.append({"text": g(0), "start": float(g(1) or 0), "end": float(g(2) or 3), "pos": g(3) or "bottom"})
-        return {"clips": clips, "texts": texts,
+        audios = []
+        for r in range(self.audios.rowCount()):
+            g = lambda c: self.audios.item(r, c).text().strip() if self.audios.item(r, c) else ""
+            if g(0): audios.append({"file": g(0), "start": float(g(1) or 0), "volume": float(g(2) or 0.4)})
+        stickers = []
+        for r in range(self.stickers.rowCount()):
+            g = lambda c: self.stickers.item(r, c).text().strip() if self.stickers.item(r, c) else ""
+            if g(0): stickers.append({"file": g(0), "start": float(g(1) or 0),
+                                      "end": float(g(2) or 5), "pos": g(3) or "右下", "scale": 0.25})
+        return {"clips": clips, "texts": texts, "audios": audios, "stickers": stickers,
                 "opts": {"ratio": self.ratio.currentText(), "transition": self.trans.currentData()}}
     def _load(self, tl):
         self.table.setRowCount(0); self.texts.setRowCount(0)
+        if hasattr(self, "audios"): self.audios.setRowCount(0)
+        if hasattr(self, "stickers"): self.stickers.setRowCount(0)
         for c in tl.get("clips") or []:
             self._add_clip(c.get("file", ""), float(c.get("start") or 0), float(c.get("end") or 5),
                            c.get("text", ""), c.get("color", ""), float(c.get("speed") or 1), float(c.get("volume", 1)))
         for t in tl.get("texts") or []:
             self._add_text(t.get("text", ""), float(t.get("start") or 0), float(t.get("end") or 3), t.get("pos", "bottom"))
+        for a in tl.get("audios") or []:
+            self._add_audio(a.get("file", ""), float(a.get("start") or 0), float(a.get("volume") or 0.4))
+        for s in tl.get("stickers") or []:
+            self._add_sticker(s.get("file", ""), float(s.get("start") or 0),
+                              float(s.get("end") or 5), s.get("pos", "右下"))
         o = tl.get("opts") or {}
         if o.get("ratio"): self.ratio.setCurrentText(o["ratio"])
     def _run_op(self, op, extra=None):
@@ -1610,7 +1779,8 @@ class Main(QMainWindow):
         for label, val in [("随机抽取", "random"), ("百分比抽取", "percent"), ("智能选段", "smart")]: self.duration_mode.addItem(label, val)
         form.addRow("时长抽取", self.duration_mode)
         self.transition = QComboBox()
-        for label, val in [("无转场", "none"), ("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]: self.transition.addItem(label, val)
+        self.transition.addItem("无转场", "none")
+        for label, val in core.TRANSITIONS.items(): self.transition.addItem(label, val)
         form.addRow("转场", self.transition)
         self.flip = QComboBox()
         for label, val in [("不翻转", "none"), ("左右翻转", "flip"), ("随机翻转", "random"), ("间隔翻转", "interval")]: self.flip.addItem(label, val)
@@ -1667,6 +1837,13 @@ class Main(QMainWindow):
         lay.addLayout(bottom)
         self.ui_mode = load_ui_mode()
         self.apply_ui_mode(self.ui_mode)
+        QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.pick_folder)
+        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(lambda: TimelineDialog(self).exec())
+        QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self.start_export)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self.stop_work)
+        for _i, (_n, _c) in enumerate(CATS[:7]):
+            QShortcut(QKeySequence(f"Ctrl+{_i+1}"), self).activated.connect(
+                lambda c=_c: self.set_cat(c))
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Wheel and isinstance(obj, (QSpinBox, QDoubleSpinBox, QComboBox)) and not obj.hasFocus():
             event.ignore(); return True
@@ -1695,7 +1872,8 @@ class Main(QMainWindow):
             ReplaceInsertDialog(self).exec(); return
         if kind == "dialog":
             {"timeline": TimelineDialog, "caption_editor": CaptionEditorDialog,
-             "transcript": TranscriptDialog}[value](self).exec(); return
+             "transcript": TranscriptDialog, "mediabin": MediaBinDialog,
+             "shortcuts": ShortcutsDialog}[value](self).exec(); return
         if name in mix_cards:
             SimpleMixDialog(self, title=name, preset=mix_cards[name]).exec(); return
         ModuleDialog(self, name, kind, value).exec()
