@@ -1138,8 +1138,9 @@ def check_model_on_start(win):
     dlg.exec()
 
 # ---------------- 简单/完整模式状态 ----------------
-SIMPLE_CARDS = ["简易混剪", "替换插入混剪", "字幕选段", "静音剪除",
-                "长视频切片", "字幕生成校正", "主题成片", "无损快剪"]
+SIMPLE_CARDS = ["简易混剪", "替换插入混剪", "时间轴编辑", "字幕编辑",
+                "逐字稿剪辑", "剪口头禅", "自动配乐", "字幕选段",
+                "静音剪除", "长视频切片", "字幕生成校正", "主题成片", "无损快剪"]
 def load_ui_mode():
     try:
         mode = json.loads((BASE_DIR / "ui_state.json").read_text(encoding="utf-8")).get("mode")
@@ -1676,7 +1677,7 @@ class Main(QMainWindow):
             w = self.card_grid.takeAt(0).widget()
             if w: w.deleteLater()
         if getattr(self, "ui_mode", "full") == "simple":
-            cards = [x for x in CARDS if x[0] in SIMPLE_CARDS]
+            cards = sorted([x for x in CARDS if x[0] in SIMPLE_CARDS], key=lambda x: SIMPLE_CARDS.index(x[0]))
         else:
             cards = [x for x in CARDS if cat == "all" or x[4] == cat]
         self.card_btns = {}
