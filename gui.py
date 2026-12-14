@@ -9,7 +9,8 @@ import license_core
 import update_check
 from version import APP_VERSION
 from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRect
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QShortcut, QKeySequence
+from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen,
+    QShortcut, QKeySequence, QPalette, QLinearGradient, QRadialGradient)
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
@@ -129,9 +130,9 @@ QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 rgba(120,180,235,215), stop:0.5 rgba(160,205,245,190), stop:1 rgba(110,200,225,205));
     color: #ffffff; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
     border: 1px solid rgba(255,255,255,230); }
-QFrame#glassCard { background: rgba(255,255,255,120); border: 1px solid rgba(255,255,255,200);
+QFrame#glassCard { background: rgba(255,255,255,150); border: 1px solid rgba(255,255,255,200);
     border-radius: 20px; }
-QPushButton { background: rgba(255,255,255,130); border: 1px solid rgba(255,255,255,210);
+QPushButton { background: rgba(255,255,255,155); border: 1px solid rgba(255,255,255,210);
     border-radius: 16px; padding: 6px 16px; font-weight: bold; color: #27405e; }
 QPushButton:hover { background: rgba(255,255,255,185); border-color: rgba(255,255,255,255); }
 QPushButton:pressed { background: rgba(205,228,250,200); }
@@ -140,7 +141,7 @@ QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 rgba(90,160,230,225), stop:1 rgba(70,190,220,225)); color: white;
     border-color: rgba(255,255,255,240); }
 QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
-QPushButton#cardBtn { background: rgba(255,255,255,115); border: 1px solid rgba(255,255,255,205);
+QPushButton#cardBtn { background: rgba(255,255,255,150); border: 1px solid rgba(255,255,255,205);
     border-radius: 20px; padding: 10px; font-size: 15px; }
 QPushButton#cardBtn:hover { background: rgba(255,255,255,175); border: 1px solid rgba(255,255,255,255);
     color: #14509e; }
@@ -166,7 +167,7 @@ QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
     stop:0 rgba(60,140,228,245), stop:1 rgba(50,188,208,245)); }
 QPushButton#loginBtn:disabled { background: rgba(175,200,228,160); color: rgba(255,255,255,220); }
 QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,150);
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,178);
     border: 1px solid rgba(255,255,255,215); border-radius: 14px; padding: 4px 12px; min-height: 26px;
     selection-background-color: rgba(120,185,245,200); selection-color: #123a66; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
@@ -174,7 +175,7 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView { background: rgba(242,248,255,245); border: 1px solid rgba(255,255,255,230);
     border-radius: 12px; selection-background-color: rgba(140,200,250,210); outline: none; }
-QListWidget, QTextEdit, QTableWidget { background: rgba(255,255,255,125);
+QListWidget, QTextEdit, QTableWidget { background: rgba(255,255,255,158);
     border: 1px solid rgba(255,255,255,205); border-radius: 18px; padding: 6px;
     gridline-color: rgba(160,190,225,110); }
 QListWidget::item { border-radius: 10px; padding: 4px 8px; }
@@ -213,6 +214,41 @@ QMessageBox { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e3eef9
 QToolTip { background: rgba(245,250,255,245); color: #22344a; border: 1px solid rgba(160,200,240,220);
     border-radius: 10px; padding: 4px 8px; }
 """
+
+
+def paint_glass_bg(widget, painter):
+    """蓝灰渐变+淡色晕自绘背景。QSS 的 QMainWindow 背景在 Windows 上被 central widget 盖住不绘制，
+    透明子控件直接露系统深色底（黑），故背景必须由控件自己 paintEvent 画。"""
+    r = widget.rect()
+    g = QLinearGradient(r.topLeft(), r.bottomRight())
+    g.setColorAt(0.0, QColor("#d7e5f4")); g.setColorAt(0.35, QColor("#eaf2fb"))
+    g.setColorAt(0.62, QColor("#dbe8f6")); g.setColorAt(0.85, QColor("#eff5fc"))
+    g.setColorAt(1.0, QColor("#e0ebf8"))
+    painter.fillRect(r, g)
+    painter.setPen(Qt.NoPen)
+    for cx, cy, rad, col in [(0.12, 0.08, 0.45, QColor(150, 195, 245, 70)),
+                             (0.88, 0.18, 0.40, QColor(140, 215, 225, 60)),
+                             (0.75, 0.92, 0.48, QColor(170, 205, 250, 65)),
+                             (0.08, 0.88, 0.38, QColor(190, 220, 245, 55))]:
+        c = QPoint(int(r.width() * cx), int(r.height() * cy))
+        rg = QRadialGradient(c, max(r.width(), r.height()) * rad)
+        rg.setColorAt(0.0, col); rg.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+        painter.setBrush(rg)
+        painter.drawEllipse(c, int(max(r.width(), r.height()) * rad), int(max(r.width(), r.height()) * rad))
+
+class GlassWidget(QWidget):
+    """主窗口 central widget：自绘液态玻璃浅色背景。"""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass_bg(self, painter)
+        super().paintEvent(event)
+
+class GlassDialog(GlassDialog):
+    """所有弹窗基类：自绘浅色背景，避免 QSS 背景不绘制露黑底。"""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass_bg(self, painter)
+        super().paintEvent(event)
 
 def mask_key(key):
     """卡密打码：只露头尾各4位，中间 ***；短卡全打码。"""
@@ -341,7 +377,7 @@ class MixWorker(QThread):
         except core.StoppedError: self.done.emit(done_n[0])
         except Exception: self.failed.emit(traceback.format_exc())
 
-class SimpleMixDialog(QDialog):
+class SimpleMixDialog(GlassDialog):
     def __init__(self, parent=None, title="简易混剪", preset=None):
         super().__init__(parent); self.title = title; self.setWindowTitle(title); self.resize(1080, 760)
         lay = QVBoxLayout(self); grid = QGridLayout(); lay.addLayout(grid)
@@ -528,7 +564,7 @@ class SimpleMixDialog(QDialog):
 
 
 
-class ReplaceInsertDialog(QDialog):
+class ReplaceInsertDialog(GlassDialog):
     def __init__(self, parent):
         super().__init__(parent); self.win = parent; self.setWindowTitle("替换插入混剪"); self.resize(760, 640)
         lay = QVBoxLayout(self); form = QFormLayout()
@@ -573,7 +609,7 @@ class ReplaceInsertDialog(QDialog):
     def _done(self, files):
         self._log(f"导出成功，共 {len(files)} 个文件"); self.start_btn.setEnabled(True)
 
-class ModuleDialog(QDialog):
+class ModuleDialog(GlassDialog):
     def __init__(self, parent, name, kind, value):
         super().__init__(parent); self.setWindowTitle(name); self.resize(860, 620)
         self.parent_main, self.name, self.kind, self.value = parent, name, kind, value
@@ -1082,7 +1118,7 @@ class _DownloadWorker(QThread):
         except Exception as e:
             self.failed.emit(str(e))
 
-class UpdateDownloadDialog(QDialog):
+class UpdateDownloadDialog(GlassDialog):
     """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
     def __init__(self, parent, url, version, parts=None, sha256="", total_size=0):
         super().__init__(parent)
@@ -1365,7 +1401,7 @@ def stage_for_log(text):
             hit = idx
     return hit
 
-class ProgressPanel(QDialog):
+class ProgressPanel(GlassDialog):
     """阶段清单进度：当前转圈高亮、完成打勾、未到置灰；计时+停下来。"""
     STAGES = ["听素材在说什么", "挑句子组装", "剪辑合成", "检查成片（质检）", "整理好给你看"]
     SPIN = "◐◓◑◒"
@@ -1495,7 +1531,7 @@ def check_model_on_start(win):
     cfg = _cloud_cfg()
     url = str(cfg.get("model_url") or "").strip()
     size_mb = cfg.get("model_size_mb") or 0
-    dlg = QDialog(win); dlg.setWindowTitle("下载语音识别模型"); dlg.resize(520, 320)
+    dlg = GlassDialog(win); dlg.setWindowTitle("下载语音识别模型"); dlg.resize(520, 320)
     lay = QVBoxLayout(dlg); lay.setContentsMargins(28, 24, 28, 24)
     title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#1d3a5f;")
     lay.addWidget(title)
@@ -1551,7 +1587,7 @@ def save_ui_mode(mode):
     except Exception:
         pass
 
-class SettingsDialog(QDialog):
+class SettingsDialog(GlassDialog):
     """设定弹窗：聚合更新/卡密/教学/模式/输出文件夹（原入口保留）。"""
     def __init__(self, win):
         super().__init__(win); self.win = win
@@ -1594,7 +1630,7 @@ class _FnWorker(QThread):
         try: self.done.emit(self.fn())
         except Exception as e: self.failed.emit(str(e))
 
-class MediaBinDialog(QDialog):
+class MediaBinDialog(GlassDialog):
     """素材库：已导入素材一览（时长/分辨率/帧率），双击用系统播放器打开。"""
     def __init__(self, parent):
         super().__init__(parent); self.setWindowTitle("素材库"); self.resize(900, 560)
@@ -1616,7 +1652,7 @@ class MediaBinDialog(QDialog):
         item = self.table.item(idx.row(), 4)
         if item: QDesktopServices.openUrl(QUrl.fromLocalFile(item.text()))
 
-class ShortcutsDialog(QDialog):
+class ShortcutsDialog(GlassDialog):
     """快捷键说明。"""
     def __init__(self, parent):
         super().__init__(parent); self.setWindowTitle("快捷键"); self.resize(520, 480)
@@ -1639,7 +1675,7 @@ class ShortcutsDialog(QDialog):
         lay.addWidget(text)
         b = QPushButton("关闭"); b.clicked.connect(self.accept); lay.addWidget(b)
 
-class TimelineDialog(QDialog):
+class TimelineDialog(GlassDialog):
     """可编辑时间轴：片段排序/删段/改起止/文字/调色/变速，文字轨，工程保存/打开，导出成片。"""
     def __init__(self, parent):
         super().__init__(parent); self.setWindowTitle("时间轴编辑"); self.resize(980, 680)
@@ -1832,7 +1868,7 @@ class TimelineDialog(QDialog):
         except Exception as e:
             self.logw.append(f"打开工程失败：{e}")
 
-class CaptionEditorDialog(QDialog):
+class CaptionEditorDialog(GlassDialog):
     """字幕编辑：转写后逐句改字/改时间，导出 SRT 或按样式烧录。"""
     def __init__(self, parent):
         super().__init__(parent); self.setWindowTitle("字幕编辑"); self.resize(900, 640)
@@ -1895,7 +1931,7 @@ class CaptionEditorDialog(QDialog):
         self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
         self.worker.start()
 
-class TranscriptDialog(QDialog):
+class TranscriptDialog(GlassDialog):
     """逐字稿剪辑：转写成文字稿，勾选要保留的句子剪成一条。"""
     def __init__(self, parent):
         super().__init__(parent); self.setWindowTitle("逐字稿剪辑"); self.resize(860, 640)
@@ -2014,7 +2050,7 @@ class Main(QMainWindow):
         elif r["force"]:
             QApplication.quit()  # 强制更新关弹窗等于退出
     def build(self):
-        root = QWidget(); self.setCentralWidget(root)
+        root = GlassWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root)
         top = QHBoxLayout()
         # 吉祥物头像：圆形裁切 + 呼吸浮动动画（只动位置，不卡界面）
@@ -2068,6 +2104,7 @@ class Main(QMainWindow):
         tabs.addStretch(); lay.addLayout(tabs)
         self.card_box = QWidget(); self.card_grid = QGridLayout(self.card_box)
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(self.card_box); sc.setMaximumHeight(300)
+        sc.viewport().setAutoFillBackground(False); sc.viewport().setStyleSheet("background: transparent;")
         lay.addWidget(sc)
         self.set_cat("all")
         mid = QHBoxLayout()
@@ -2083,6 +2120,7 @@ class Main(QMainWindow):
         brow.addWidget(delb); brow.addWidget(clearb); brow.addStretch(); left.addLayout(brow)
         mid.addLayout(left, 2)
         right = QScrollArea(); right.setWidgetResizable(True); right.setMinimumWidth(430)
+        right.viewport().setAutoFillBackground(False); right.viewport().setStyleSheet("background: transparent;")
         self.right_panel = right
         panel = QWidget(); form = QFormLayout(panel); form.setSpacing(8)
         self.mode_combo = QComboBox()
@@ -2400,7 +2438,7 @@ class Main(QMainWindow):
         self.log(f"失败：{e}")
 
 
-class ActivationDialog(QDialog):
+class ActivationDialog(GlassDialog):
     def __init__(self, initial_msg=""):
         super().__init__(); self.setWindowTitle("卡密登录"); self.resize(520, 420)
         lay = QVBoxLayout(self)
@@ -2434,7 +2472,7 @@ class ActivationDialog(QDialog):
         self.msg.setText(str(err))
         QMessageBox.warning(self, title, body)
     def _agreement(self):
-        d = QDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
+        d = GlassDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
         v = QVBoxLayout(d); t = QTextEdit(); t.setReadOnly(True)
         t.setPlainText("用户协议（批量剪辑软件许可协议）\n\n一、许可授予\n每张卡密原则上对应一台指定计算机使用，超出授权范围使用需另行购买相应授权。分发本软件时应保持软件完整真实，并附带相关文档与本协议。\n\n二、著作权归属\n本软件的知识产权归版权人所有；软件可接入内容的相关权利归各自权利人所有。\n\n三、保证\n本软件按现状提供，版权人不对准确性、适用性等作全面保证，使用风险由用户自行承担。\n\n四、账户管理与限制\n注册信息应真实、准确、完整；账户安全由用户负责，第三方登录服务的使用风险亦由用户承担。\n\n五、用户信息规范\n用户不得发布违法、侵权或不良信息，不得发布他人隐私信息；对第三方信息应自行甄别并承担责任。用户应使用自有或已获授权的素材进行剪辑。\n\n六、违约处理\n违反法规、本协议或相关规则时，版权人可采取删除信息、限制功能、暂停或终止服务等措施，并可追究法律责任。\n\n七、知识产权\n用户不得侵害他人知识产权；上传信息即视为授权版权人使用，侵权内容经投诉核实后可被处理，多次侵权可能导致账户受限。\n\n八、免责声明\n不可抗力、第三方链接与内容、使用软件产生的风险等主要由用户自行承担；本协议条款可修订，继续使用视为接受修订。\n\n九、其他权利和限制\n禁止反向工程、反向编译和反向汇编；软件组件不可分割使用；违反协议可被终止许可；版权人可进行替换、修改和升级；争议协商不成时，由版权人所在地仲裁机构或法院解决，版权人保留最终解释权。\n\n十、卡密与解绑\n卡密有效期内可正常使用，到期需续费或重新购买。设备解绑每次扣除3600秒，每月最多解绑10次。")
         v.addWidget(t); b = QPushButton("同意并关闭"); b.clicked.connect(d.accept); v.addWidget(b); d.exec()
@@ -2539,7 +2577,7 @@ class _LicenseCheckWorker(QThread):
         except Exception as e:
             self.result.emit(False, {"error": str(e)})
 
-class RenewDialog(QDialog):
+class RenewDialog(GlassDialog):
     """续费说明：联系方式（配置 buy_contact）+ 输入新卡密入口。"""
     def __init__(self, parent=None):
         super().__init__(parent); self.setWindowTitle("续费"); self.resize(480, 300)
@@ -2559,7 +2597,7 @@ class RenewDialog(QDialog):
         if dlg.exec() == QDialog.Accepted:
             self.accept()
 
-class ExpiryWarnDialog(QDialog):
+class ExpiryWarnDialog(GlassDialog):
     """到期警告窗：剩余大字+到期时间+档位，知道了/立即续费。"""
     def __init__(self, parent, level, info):
         super().__init__(parent); self.setWindowTitle("卡密到期提醒"); self.resize(500, 340)
@@ -2659,6 +2697,14 @@ def check_license():
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")  # 不用系统原生样式，避免 Windows 深色模式把底色染黑
+    _pal = QPalette()
+    _pal.setColor(QPalette.Window, QColor("#e4eef8")); _pal.setColor(QPalette.WindowText, QColor("#22344a"))
+    _pal.setColor(QPalette.Base, QColor("#f4f9fd")); _pal.setColor(QPalette.AlternateBase, QColor("#eaf2fa"))
+    _pal.setColor(QPalette.Text, QColor("#22344a")); _pal.setColor(QPalette.Button, QColor("#eef4fb"))
+    _pal.setColor(QPalette.ButtonText, QColor("#27405e")); _pal.setColor(QPalette.Highlight, QColor("#8ec8fa"))
+    _pal.setColor(QPalette.HighlightedText, QColor("#123a66"))
+    app.setPalette(_pal)
     app.setStyleSheet(SKIN_QSS)
     app.setWindowIcon(app_icon())
     if "--selftest" not in sys.argv:
