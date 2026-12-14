@@ -1,11 +1,10 @@
 {
-  "latest_version": "5.83",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.83/ai-batch-editor-v5.83-setup.exe",
+  "latest_version": "5.84",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.84/ai-batch-editor-v5.84-setup.exe",
   "changelog": [
-    "卡密档位：1小时/1天/1个月/1季度/1年/永久",
-    "到期自动弹续费警告窗，临期提醒",
-    "含断点续传下载修复"
+    "专业剪辑入口前置：简单模式直接看到时间轴/字幕/逐字稿编辑",
+    "剪口头禅、自动配乐进简单模式"
   ],
   "force_update": false,
-  "min_supported_version": "5.82"
+  "min_supported_version": "5.83"
 }
