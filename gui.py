@@ -1462,6 +1462,11 @@ class Main(QMainWindow):
         self.build()
         # 启动后异步检测更新，不卡界面；失败静默跳过
         QTimer.singleShot(800, lambda: self.check_update(manual=False))
+        # 卡密到期监控：每分钟刷新剩余显示，每30分钟后台校验一次
+        self._lic_warned = set()
+        self._lic_worker = None
+        self._lic_tick_timer = QTimer(self); self._lic_tick_timer.timeout.connect(self._refresh_lic_label); self._lic_tick_timer.start(60000)
+        self._lic_check_timer = QTimer(self); self._lic_check_timer.timeout.connect(self._lic_periodic_check); self._lic_check_timer.start(30 * 60 * 1000)
     def check_update(self, manual=False):
         if self._update_worker is not None and self._update_worker.isRunning():
             return
@@ -1713,14 +1718,55 @@ class Main(QMainWindow):
         self._tutorial.show_step(0)
     def _lic_text(self):
         try:
-            exp = load_state().get("expires", "")
-            ts = _exp_ts(exp)
-            if ts > time.time():
-                days = int((ts - time.time()) // 86400)
-                return f"卡密到期：{exp}（剩{days}天）" if days >= 1 else f"卡密到期：{exp}（今天到期）"
-            return "卡密到期：" + (str(exp) if exp else "未登录")
+            info = license_info_from_state(load_state())
+            if info["permanent"]:
+                return "卡密：永久有效"
+            rem = info["remaining_seconds"]
+            if rem is None:
+                return "卡密到期：" + (str(info["expires"]) if info["expires"] else "未登录")
+            if rem <= 0:
+                return "卡密已到期，请续费"
+            return f"卡密到期：{info['expires']}（剩{format_remaining(rem)}）"
         except Exception:
             return "卡密到期："
+    def _refresh_lic_label(self):
+        try:
+            self.lic_label.setText(self._lic_text())
+            info = license_info_from_state(load_state())
+            level = expiry_level(info["remaining_seconds"], info["permanent"])
+            self.lic_label.setStyleSheet("color:#e05252;font-weight:bold" if level in ("warn3", "day", "hour", "expired") else "")
+        except Exception:
+            pass
+    def _lic_periodic_check(self):
+        if getattr(self, "_lic_worker", None) is not None and self._lic_worker.isRunning():
+            return
+        self._lic_worker = _LicenseCheckWorker()
+        self._lic_worker.result.connect(self._on_lic_periodic_result)
+        self._lic_worker.start()
+    def _on_lic_periodic_result(self, ok, info):
+        if ok:
+            _save_license_state(info)
+            self._refresh_lic_label()
+            li = license_info_from_state(load_state())
+            level = expiry_level(li["remaining_seconds"], li["permanent"])
+            if level in ("warn3", "day", "hour") and level not in self._lic_warned:
+                self._lic_warned.add(level)
+                ExpiryWarnDialog(self, level, li).exec()
+                self._refresh_lic_label()
+            return
+        err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
+        if "过期" in err or "到期" in err or "禁用" in err:
+            box = QMessageBox(self); box.setWindowTitle("卡密已到期")
+            box.setText("卡密已到期，软件将停止使用。\n请先保存正在进行的工作，然后输入新卡密续费，或退出软件。")
+            b_new = box.addButton("输入新卡密", QMessageBox.AcceptRole)
+            b_exit = box.addButton("退出软件", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_new:
+                dlg = ActivationDialog("卡密已到期，请输入续费的新卡密激活。")
+                if dlg.exec() == QDialog.Accepted:
+                    self._lic_warned.clear(); self._refresh_lic_label(); return
+            QApplication.quit()
+        # 网络失败等不打扰，下一周期再查
     def device_unbind(self):
         f = lic_file(); key = f.read_text(encoding="utf-8").strip() if f.exists() else ""
         if not key:
@@ -1877,11 +1923,144 @@ class ActivationDialog(QDialog):
         ok, info = license_core.activate_key(key)
         if ok:
             lic_file().write_text(key, encoding="utf-8")
-            save_state({"expires": info.get("expires", ""), "machine": license_core.machine_code(), "last_check": time.time()})
-            QMessageBox.information(self, "信息", f"登陆成功!\n卡密创建时间:{info.get('created', '')}\n卡密激活时间:{info.get('activated', '')}\n卡密过期时间:{info.get('expires', '')}\n解绑扣除:3600秒\n最多解绑次数: 每月10\n已解绑次数:{info.get('unbind_count', 0)}")
+            _save_license_state(info)
+            exp_txt = "永久有效" if info.get("permanent") else info.get("expires", "")
+            tier_txt = f"\n卡密档位:{info.get('tier', '')}" if info.get("tier") else ""
+            QMessageBox.information(self, "信息", f"登陆成功!{tier_txt}\n卡密创建时间:{info.get('created', '')}\n卡密激活时间:{info.get('activated', '')}\n卡密过期时间:{exp_txt}\n解绑扣除:3600秒\n最多解绑次数: 每月10\n已解绑次数:{info.get('unbind_count', 0)}")
             self.accept()
         else:
             self.msg.setText(str(info))
+
+# ---------------- 卡密到期警告 ----------------
+def expiry_level(remaining_seconds, permanent=False):
+    """弹窗等级：permanent/ok/warn3(<=3天)/day(<=1天)/hour(<=1小时)/expired。"""
+    if permanent:
+        return "permanent"
+    if remaining_seconds is None:
+        return "ok"
+    if remaining_seconds <= 0:
+        return "expired"
+    if remaining_seconds <= 3600:
+        return "hour"
+    if remaining_seconds <= 86400:
+        return "day"
+    if remaining_seconds <= 3 * 86400:
+        return "warn3"
+    return "ok"
+
+def format_remaining(sec):
+    sec = max(0, int(sec))
+    if sec >= 86400:
+        d, h = divmod(sec, 86400); return f"{d}天{h // 3600}小时" if h >= 3600 else f"{d}天"
+    if sec >= 3600:
+        h, m = divmod(sec, 3600); return f"{h}小时{m // 60}分钟" if m >= 60 else f"{h}小时"
+    if sec >= 60:
+        return f"{sec // 60}分钟"
+    return f"{sec}秒"
+
+def license_info_from_state(st):
+    """统一卡密信息：优先服务端 tier/remaining_seconds/permanent，缺失用 expires 推算。"""
+    st = st or {}
+    permanent = bool(st.get("permanent"))
+    expires = st.get("expires", "") or ""
+    rem = st.get("remaining_seconds")
+    if permanent:
+        rem = None
+    elif rem is not None:
+        # remaining 是上次校验时的值，按流逝时间扣减
+        try:
+            rem = float(rem) - max(0.0, time.time() - float(st.get("last_check") or time.time()))
+        except Exception:
+            rem = None
+    if rem is None and not permanent and expires:
+        ts = _exp_ts(expires)
+        rem = ts - time.time() if ts else None
+    return {"tier": st.get("tier", "") or "", "permanent": permanent,
+            "remaining_seconds": rem, "expires": expires}
+
+def _save_license_state(info):
+    info = info or {}
+    st = {"expires": info.get("expires", ""), "machine": license_core.machine_code(),
+          "last_check": time.time(), "tier": info.get("tier", ""),
+          "permanent": bool(info.get("permanent"))}
+    if info.get("remaining_seconds") is not None:
+        st["remaining_seconds"] = info.get("remaining_seconds")
+    save_state(st)
+    return st
+
+def _buy_contact():
+    try:
+        cfg = json.loads((Path(__file__).resolve().parent / "cloud_config.json").read_text(encoding="utf-8"))
+        return str(cfg.get("buy_contact") or "").strip()
+    except Exception:
+        return ""
+
+class _LicenseCheckWorker(QThread):
+    result = Signal(bool, dict)
+    def run(self):
+        try:
+            f = lic_file()
+            if not f.exists():
+                self.result.emit(False, {"error": "本机没有已登录的卡密"}); return
+            ok, info = license_core.check_key(f.read_text(encoding="utf-8").strip())
+            self.result.emit(bool(ok), info if isinstance(info, dict) else {"error": str(info)})
+        except Exception as e:
+            self.result.emit(False, {"error": str(e)})
+
+class RenewDialog(QDialog):
+    """续费说明：联系方式（配置 buy_contact）+ 输入新卡密入口。"""
+    def __init__(self, parent=None):
+        super().__init__(parent); self.setWindowTitle("续费"); self.resize(480, 300)
+        lay = QVBoxLayout(self)
+        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold")
+        lay.addWidget(title)
+        contact = _buy_contact()
+        lay.addWidget(QLabel(f"购买续费卡密请联系：{contact}" if contact else "请联系卖家购买续费卡密。"))
+        lay.addWidget(QLabel("买到新卡密后，点下面按钮输入新卡密激活，时长从激活时开始算。\n档位有 1小时 / 1天 / 1个月 / 1个季度 / 1年 / 永久，按需购买。"))
+        lay.addStretch()
+        row = QHBoxLayout()
+        b_close = QPushButton("关闭"); b_close.clicked.connect(self.reject)
+        b_new = QPushButton("输入新卡密"); b_new.setObjectName("loginBtn"); b_new.clicked.connect(self._new_key)
+        row.addWidget(b_close); row.addWidget(b_new); lay.addLayout(row)
+    def _new_key(self):
+        dlg = ActivationDialog("请输入续费的新卡密激活。")
+        if dlg.exec() == QDialog.Accepted:
+            self.accept()
+
+class ExpiryWarnDialog(QDialog):
+    """到期警告窗：剩余大字+到期时间+档位，知道了/立即续费。"""
+    def __init__(self, parent, level, info):
+        super().__init__(parent); self.setWindowTitle("卡密到期提醒"); self.resize(500, 340)
+        lay = QVBoxLayout(self)
+        rem = info.get("remaining_seconds")
+        if level == "hour":
+            head = "卡密即将到期！"
+        elif level == "day":
+            head = "卡密明天到期"
+        else:
+            head = "卡密快到期了"
+        title = QLabel(head); title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size:24px;font-weight:bold;color:#e05252")
+        lay.addWidget(title)
+        big = QLabel(f"剩余 {format_remaining(rem)}" if rem is not None else "")
+        big.setAlignment(Qt.AlignCenter); big.setStyleSheet("font-size:36px;font-weight:bold")
+        lay.addWidget(big)
+        lines = []
+        if info.get("tier"):
+            lines.append(f"当前档位：{info['tier']}")
+        if info.get("expires"):
+            lines.append(f"到期时间：{info['expires']}")
+        lines.append("到期后软件将不能使用，请提前续费，避免耽误剪辑。")
+        body = QLabel("\n".join(lines)); body.setAlignment(Qt.AlignCenter)
+        lay.addWidget(body); lay.addStretch()
+        row = QHBoxLayout()
+        b_ok = QPushButton("知道了"); b_ok.clicked.connect(self.accept)
+        b_renew = QPushButton("立即续费"); b_renew.setObjectName("loginBtn"); b_renew.clicked.connect(self._renew)
+        row.addWidget(b_ok); row.addWidget(b_renew); lay.addLayout(row)
+    def _renew(self):
+        RenewDialog(self).exec()
+        self.accept()
+
 
 def lic_file():
     return Path(__file__).resolve().parent / "license.txt"
@@ -1917,16 +2096,33 @@ def check_license():
     if f.exists():
         ok, info = license_core.check_key(f.read_text(encoding="utf-8").strip())
         if ok:
-            save_state({"expires": info.get("expires", ""), "machine": license_core.machine_code(), "last_check": time.time()})
-            return info.get("expires", "已登录")
-        if "连接不上" in str(info):
-            off = _offline_ok()
-            if off: return off
-        msg = str(info.get("error") or info) if isinstance(info, dict) else str(info)
+            _save_license_state(info)
+            li = license_info_from_state(load_state())
+            level = expiry_level(li["remaining_seconds"], li["permanent"])
+            if level == "expired":
+                msg = "卡密已到期，请输入续费的新卡密激活。"
+            else:
+                if level in ("warn3", "day", "hour"):
+                    ExpiryWarnDialog(None, level, li).exec()
+                return "永久有效" if li["permanent"] else (info.get("expires", "已登录") or "已登录")
+        else:
+            if "连接不上" in str(info):
+                off = _offline_ok()
+                if off:
+                    li = license_info_from_state(load_state())
+                    level = expiry_level(li["remaining_seconds"], li["permanent"])
+                    if level in ("warn3", "day", "hour"):
+                        ExpiryWarnDialog(None, level, li).exec()
+                    return off
+            err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
+            msg = "卡密已到期，请输入续费的新卡密激活。" if ("过期" in err or "到期" in err) else err
     dlg = ActivationDialog(msg)
     if dlg.exec() == QDialog.Accepted:
         ok, info = license_core.check_key(lic_file().read_text(encoding="utf-8").strip())
-        return info.get("expires", "已登录") if ok else None
+        if ok:
+            _save_license_state(info)
+            return "永久有效" if info.get("permanent") else (info.get("expires", "已登录") or "已登录")
+        return None
     return None
 
 def main():
