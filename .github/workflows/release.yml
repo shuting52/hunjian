@@ -8,11 +8,11 @@ on:
       version:
         description: "新版本号，如 5.80"
         required: true
-        default: "5.83"
+        default: "5.84"
       prev_version:
         description: "上一版版本号（取其完整包做底包），如 5.79"
         required: true
-        default: "5.82"
+        default: "5.83"
   push:
     branches: [main]
     paths: [".github/workflows/release.yml"]
@@ -23,8 +23,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '5.83' }}
-      PREV: ${{ inputs.prev_version || '5.82' }}
+      VERSION: ${{ inputs.version || '5.84' }}
+      PREV: ${{ inputs.prev_version || '5.83' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -68,9 +68,8 @@ jobs:
               "latest_version": version,
               "download_url": f"https://github.com/shuting52/hunjian/releases/download/v{version}/ai-batch-editor-v{version}-setup.exe",
               "changelog": [
-                  "卡密档位：1小时/1天/1个月/1季度/1年/永久",
-                  "到期自动弹续费警告窗，临期提醒",
-                  "含断点续传下载修复",
+                  "专业剪辑入口前置：简单模式直接看到时间轴/字幕/逐字稿编辑",
+                  "剪口头禅、自动配乐进简单模式",
               ],
               "force_update": False,
               "min_supported_version": prev,
@@ -100,7 +99,7 @@ jobs:
       - name: Create or update release
         run: |
           set -euo pipefail
-          NOTES="卡密档位系统（1小时/1天/月/季/年/永久）+到期续费警告窗。含断点续传下载修复。"
+          NOTES="Editkin 专业剪辑入口前置到简单模式：时间轴/字幕/逐字稿/剪口头禅/自动配乐直接可见。"
           ASSET="/tmp/pkg/ai-batch-editor-v${VERSION}-setup.exe"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$ASSET" --clobber
