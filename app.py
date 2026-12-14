@@ -3019,7 +3019,7 @@ def op_replace_insert(main, sub, opts):
     sub_start = float(opts.get("sub_start") or 0); sub_len = max(0.3, float(opts.get("sub_len") or 2))
     sub_gap = max(0.0, float(opts.get("sub_gap") or 0)); main_start = max(0.0, float(opts.get("main_start") or 3))
     main_len = max(0.3, float(opts.get("main_len") or 5)); opacity = min(1.0, max(0.0, float(opts.get("opacity") or 1.0)))
-    mdur = probe(main)["duration"]; out = OUT / f"{int(time.time())}_replace_insert.mp4"
+    mdur = probe(main)["duration"]; out = OUT / f"{int(time.time_ns() % 100000000000)}_replace_insert.mp4"
     if mode == "insert":
         # v5.74: 插入切点吸附到语音停顿（静音区间中点），不在说话中途切
         try:
@@ -3027,7 +3027,7 @@ def op_replace_insert(main, sub, opts):
         except Exception:
             _sils = []
         def _snap_t(x):
-            cand = [(ss + se) / 2 for ss, se in _sils if abs((ss + se) / 2 - x) <= 0.9]
+            cand = [(ss + se) / 2 for ss, se in _sils if -1.2 <= (ss + se) / 2 - x <= 2.5]
             return min(cand, key=lambda c: abs(c - x)) if cand else x
         files = []; t = 0.0; k = 0; first = True
         while t < mdur - 0.05:
@@ -3053,7 +3053,7 @@ def op_replace_insert(main, sub, opts):
         fc.append(f"[{i+1}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuva420p,colorchannelmixer=aa={opacity},setpts=PTS+{mt}/TB[s{i}]")
         fc.append(f"[{prev}][s{i}]overlay=0:0:enable='between(t,{mt},{mt+sub_len})'[v{i}]"); prev = f"v{i}"
     if mode == "both":
-        base = TMP / f"ri_base_{int(time.time())}.mp4"
+        base = TMP / f"ri_base_{int(time.time_ns() % 100000000000)}.mp4"
         run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(fc), "-map", f"[{prev}]", "-map", "0:a?", "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(base)])
         o2 = dict(opts); return op_replace_insert(str(base), sub, {**o2, "ri_mode": "insert"})
     run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(fc), "-map", f"[{prev}]", "-map", "0:a?", "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(out)])
@@ -3194,13 +3194,316 @@ def op_quick_synth2(items, opts):
         files.append(_seg(it["path"], 0, ln, opts, "quick")); got += ln
     out = OUT / f"{int(time.time())}_quick_synth.mp4"; concat_files(files, out, opts); return [str(out)]
 
+# ---------------- 新增功能（开源工具同类能力，本地原生实现） ----------------
+def _merge_ranges(ranges, gap=0.4):
+    out = []
+    for a, b in sorted(ranges):
+        if out and a - out[-1][1] <= gap: out[-1] = (out[-1][0], max(out[-1][1], b))
+        else: out.append((a, b))
+    return out
+
+def _export_seq(seq, opts, out):
+    """seq=[(path,start,end,subtitle)] 拼成一条；无音轨素材走分段导出再拼接。"""
+    if not seq: raise ValueError("没有可导出的片段")
+    if all(probe(p).get("has_audio") for p, _, _, _ in seq):
+        return export_mix_single(seq, opts, out)
+    pieces = []
+    for p, a, b, sub in seq:
+        o = dict(opts); o["subtitle"] = sub or ""
+        pieces.append(_seg(p, a, b, o, "newop"))
+    return concat_files(pieces, out, opts)
+
+def _audio_levels(path, win=0.5):
+    """每 win 秒一个 RMS 音量值（0~1 归一），供高光选段。"""
+    try:
+        import array as _arr
+        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                           capture_output=True, creationflags=_NW, startupinfo=_SI)
+        a = _arr.array("h"); a.frombytes(r.stdout[:len(r.stdout) // 2 * 2])
+        step = max(1, int(8000 * win)); levels = []
+        for i in range(0, len(a), step):
+            chunk = a[i:i + step]
+            levels.append((sum(v * v for v in chunk) / max(1, len(chunk))) ** 0.5 / 32768.0)
+        return levels
+    except Exception:
+        return []
+
+def op_silence_cut(path, opts):
+    """静音剪除（auto-editor 式）：剪掉无声段、保留说话，段间留小余量，输出一条。"""
+    info = probe(path)
+    if not info.get("has_audio"): raise ValueError("这个素材没有音频轨，无法检测静音")
+    dur = info["duration"]; pad = max(0.0, min(float(opts.get("pad") or 0.15), 1.0))
+    ivs = silence_intervals(path)
+    keep = []; cur = 0.0
+    for s, e in ivs:
+        if s - cur > 0.3: keep.append((max(0.0, cur - (pad if cur > 0 else 0)), min(dur, s + pad)))
+        cur = max(cur, e)
+    if dur - cur > 0.3: keep.append((max(0.0, cur - pad), dur))
+    keep = [(a, b) for a, b in _merge_ranges(keep, gap=0.4) if b - a >= 0.3]
+    if not keep: raise ValueError("整条素材几乎都是静音，没有可保留的说话段")
+    total = sum(b - a for a, b in keep)
+    print(f"静音剪除：保留 {len(keep)} 段，{dur:.1f}秒 -> {total:.1f}秒", flush=True)
+    out = OUT / f"{int(time.time())}_silence_cut.mp4"
+    return [str(_export_seq([(path, a, b, "") for a, b in keep], opts, out))]
+
+def op_subtitle_clip(path, opts):
+    """字幕选段（FunClip 式）：关键词命中句剪成合集；无关键词按句切分导出合集。"""
+    info = probe(path); dur = info["duration"]
+    srt = opts.get("srt_path") or ""
+    if srt and Path(srt).exists():
+        cues = parse_subtitles(srt); src = "字幕文件"
+    else:
+        cues = asr_sentences(path, info); src = "语音识别"
+    if not cues: raise ValueError("没有可用字幕：请填写SRT字幕路径，或确认语音模型已就绪且素材有人声")
+    kw = (opts.get("subtitle") or "").strip()
+    hits = [(s, e, t) for s, e, t in cues if kw in t] if kw else list(cues)
+    if kw and not hits: raise ValueError(f"字幕里没有找到包含「{kw}」的句子（共 {len(cues)} 句）")
+    pad = max(0.0, min(float(opts.get("pad") or 0.2), 2.0))
+    ranges = _merge_ranges([(max(0.0, s - pad), min(dur, e + pad)) for s, e, _ in hits], gap=0.3)
+    ranges = [(a, b) for a, b in ranges if b - a >= 0.3]
+    if not ranges: raise ValueError("命中的字幕时间与视频时长对不上，没有可切的片段")
+    burn = bool(opts.get("auto_subtitle"))
+    seq = []
+    for a, b in ranges:
+        text = " ".join(t for s, e, t in hits if s < b and e > a) if burn else ""
+        seq.append((path, a, b, text[:60]))
+    print(f"字幕选段（{src}）：{'关键词「' + kw + '」命中 ' if kw else '按句切分 '}{len(hits)} 句，合并为 {len(ranges)} 段", flush=True)
+    out = OUT / f"{int(time.time())}_subtitle_clip.mp4"
+    return [str(_export_seq(seq, opts, out))]
+
+def op_auto_highlight(path, opts):
+    """长视频切片（autoclip 式）：镜头+音量峰值自动切 output_count 条高光短片。"""
+    info = probe(path); dur = info["duration"]
+    if dur < 4: raise ValueError("素材太短（不足4秒），切不出高光片段")
+    count = max(1, int(float(opts.get("output_count") or 3)))
+    lo = max(3.0, float(opts.get("total_min") or 8)); hi = max(lo, float(opts.get("total_max") or 15))
+    if hi > dur: hi = dur
+    lo = min(lo, hi); target = min(hi, max(lo, (lo + hi) / 2))
+    levels = _audio_levels(path)
+    cuts = []
+    try: cuts = scene_cuts(path)
+    except Exception: pass
+    cue_bonus = []
+    try:
+        for s, e, t in asr_sentences(path, info):
+            if _is_hook(t) or _is_price(t): cue_bonus.append((s, e))
+    except Exception: pass
+    def score(a, b):
+        if levels:
+            i0, i1 = int(a / 0.5), max(int(a / 0.5) + 1, int(b / 0.5))
+            seg = levels[i0:i1]; vol = sum(seg) / len(seg) if seg else 0
+            peak = max(seg) if seg else 0
+        else:
+            vol = peak = 0
+        shot = sum(1 for c in cuts if a < c < b) * 0.02
+        talk = sum(1 for s, e in cue_bonus if s < b and e > a) * 0.05
+        return vol + peak * 0.5 + shot + talk
+    cands = []
+    t = 0.0
+    while t + lo <= dur + 0.01:
+        b = min(dur, t + target)
+        cands.append((score(t, b), round(t, 3), round(b, 3))); t += 1.0
+    if not cands: cands = [(0, 0.0, dur)]
+    cands.sort(reverse=True); chosen = []
+    for sc, a, b in cands:
+        if any(not (b <= x or a >= y) for x, y in chosen): continue
+        chosen.append((a, b))
+        if len(chosen) >= count: break
+    chosen.sort()
+    files = []
+    o = dict(opts); o["subtitle"] = ""
+    for i, (a, b) in enumerate(chosen, 1):
+        out = OUT / f"{int(time.time())}_highlight_{i:02d}.mp4"
+        export_segment(path, a, b, o, out); files.append(str(out))
+        print(f"高光片段{i}：{a:.1f}-{b:.1f}秒", flush=True)
+    return files
+
+def op_lossless_trim(path, opts):
+    """无损快剪（lossless-cut 式）：total_min=起始秒、total_max=结束秒（0=到结尾），流拷贝。"""
+    info = probe(path); dur = info["duration"]
+    start = max(0.0, float(opts.get("total_min") or opts.get("start") or 0))
+    end = float(opts.get("total_max") or 0)
+    if end <= 0 or end > dur: end = dur
+    if start >= end: raise ValueError(f"截取范围不对：起始 {start:.1f} 秒、结束 {end:.1f} 秒（素材共 {dur:.1f} 秒）")
+    out = OUT / f"{int(time.time())}_lossless_trim{Path(path).suffix.lower() if Path(path).suffix.lower() in VIDEO_EXT else '.mp4'}"
+    try:
+        run(["ffmpeg", "-y", "-i", str(path), "-ss", str(start), "-t", str(end - start),
+             "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out)])
+        print(f"无损快剪：{start:.1f}-{end:.1f}秒，流拷贝完成（切点对齐到关键帧，实际起点可能略有偏差）", flush=True)
+        return [str(out)]
+    except Exception as e:
+        print(f"流拷贝失败，改走重编码截取：{e}", flush=True)
+        out2 = OUT / f"{int(time.time())}_lossless_trim.mp4"
+        o = dict(opts); o["subtitle"] = ""
+        return [str(export_segment(path, start, end, o, out2))]
+
+_CAPTION_FIX = {
+    "现长": "线长", "云费险": "运费险", "运费显": "运费险", "包油": "包邮", "包由": "包邮",
+    "夏单": "下单", "到手加": "到手价", "优惠卷": "优惠券", "领卷": "领券", "连结": "链接",
+    "拍吓": "拍下", "冲电": "充电", "快冲": "快充", "边织": "编织", "奈用": "耐用",
+    "赠平": "赠品", "线身": "线身", "现身": "线身", "接囗": "接口", "防摔": "防摔",
+    "买一送一": "买一送一", "拍一发三": "拍一发三", "性价比": "性价比", "直播间": "直播间",
+}
+def _fix_caption_text(t):
+    for wrong, right in _CAPTION_FIX.items():
+        if wrong != right: t = t.replace(wrong, right)
+    return re.sub(r"\s+", "", t).strip()
+
+def op_caption_fix(path, opts):
+    """字幕生成校正（VideoCaptioner 式）：ASR 生成 SRT+同音错字校正，可选烧录版。"""
+    info = probe(path); cues = asr_sentences(path, info)
+    if not cues: raise ValueError("语音识别没有出字幕：请确认语音模型已就绪且素材有人声")
+    fixed = [(s, e, _fix_caption_text(t)) for s, e, t in cues]
+    fixed = [(s, e, t) for s, e, t in fixed if t]
+    if not fixed: raise ValueError("识别结果为空，没有可输出的字幕")
+    out = OUT / f"{int(time.time())}_{Path(path).stem[:24]}_caption.srt"
+    out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(s)} --> {fmt_srt_time(e)}\n{t}"
+                                for i, (s, e, t) in enumerate(fixed, 1)) + "\n", encoding="utf-8")
+    print(f"字幕生成校正：共 {len(fixed)} 条", flush=True)
+    files = [str(out)]
+    if opts.get("auto_subtitle"):
+        o = dict(opts); o["srt_path"] = str(out)
+        files += op_subtitle_burn(path, o)
+    return files
+
+def _config_clips(items, opts):
+    cfg_path = opts.get("image_path") or ""
+    if cfg_path and Path(cfg_path).suffix.lower() == ".json" and not Path(cfg_path).exists():
+        raise ValueError(f"配置文件不存在：{cfg_path}")
+    clips = None; base = None
+    if cfg_path and Path(cfg_path).suffix.lower() == ".json" and Path(cfg_path).exists():
+        data = json.loads(Path(cfg_path).read_text(encoding="utf-8-sig"))
+        clips = data.get("clips") if isinstance(data, dict) else data
+        base = Path(cfg_path).parent
+        if not isinstance(clips, list) or not clips: raise ValueError("配置文件里没有 clips 列表")
+    else:
+        for it in items or []:
+            for name in ("config.json", "render.json"):
+                cand = Path(it["path"]).parent / name
+                if cand.exists():
+                    return _config_clips([], dict(opts, image_path=str(cand)))
+        if not items: raise ValueError("请在图片/音频文件栏填写 JSON 配置文件路径，或先导入素材文件夹")
+        step = float(opts.get("dur_max") or opts.get("seconds") or 3)
+        clips = [{"file": it["path"], "start": 0, "duration": step} for it in items]
+        base = Path(items[0]["path"]).parent
+    norm = []
+    for c in clips:
+        if not isinstance(c, dict): continue
+        f = c.get("file") or c.get("path") or c.get("src") or ""
+        if not f: continue
+        p = Path(f)
+        if not p.is_absolute() and base is not None and (base / p).exists(): p = base / p
+        if not p.exists(): raise ValueError(f"配置里的素材不存在：{f}")
+        start = float(c.get("start") or c.get("in") or 0)
+        end = c.get("end") or c.get("out")
+        dur = c.get("duration") or c.get("seconds")
+        norm.append((str(p), start, float(end) if end else None,
+                     float(dur) if dur else None, str(c.get("text") or c.get("subtitle") or "")))
+    if not norm: raise ValueError("配置里没有可用片段（每条至少要有 file）")
+    return norm
+
+def op_config_render(items, opts):
+    """配置合成（editly/moviepy/remotion 式）：按 JSON clips 配置或素材目录合成一条。"""
+    clips = _config_clips(items, opts)
+    pieces = []
+    for f, start, end, dur, text in clips:
+        o = dict(opts); o["subtitle"] = text
+        if Path(f).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+            piece = TMP / f"cfg_{int(time.time()*1000)}.mp4"
+            w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+            vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p" + subtitle_filter(text, opts)
+            run(["ffmpeg", "-y", "-loop", "1", "-i", str(f), "-f", "lavfi", "-t", str(dur or 3),
+                 "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-t", str(dur or 3),
+                 "-vf", vf, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-crf", "23",
+                 "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(piece)])
+            pieces.append(piece)
+        else:
+            info = probe(f)
+            e = end if end else min(info["duration"], start + (dur or info["duration"]))
+            e = min(e, info["duration"])
+            if e - start < 0.3: raise ValueError(f"配置片段时长太短：{Path(f).name} {start}-{e}秒")
+            pieces.append(_seg(f, start, e, o, "cfg"))
+    out = OUT / f"{int(time.time())}_config_render.mp4"
+    print(f"配置合成：共 {len(pieces)} 个片段", flush=True)
+    return [str(concat_files(pieces, out, opts))]
+
+def _topic_sentences(text):
+    parts = [p.strip() for p in re.split(r"[。！？!?；;\n]+", text) if p.strip()]
+    out = []
+    for p in parts:
+        while len(p) > 28:
+            cut = max(p.rfind("，", 0, 28), p.rfind(",", 0, 28), p.rfind("、", 0, 28))
+            if cut < 8: cut = 28
+            out.append(p[:cut + 1].strip("，,、")); p = p[cut + 1:]
+        if p: out.append(p)
+    return [p for p in out if p]
+
+def op_topic_video(items, opts):
+    """主题成片（MoneyPrinterTurbo 轻量版）：文案分句 TTS+素材画面+字幕烧录出一条。"""
+    text = (opts.get("subtitle") or "").strip()
+    if not text: raise ValueError("请在字幕文字栏填写主题文案")
+    sents = _topic_sentences(text)
+    if not sents: raise ValueError("文案为空，写几句再生成")
+    try:
+        import core2; tts_wav = core2._tts_wav
+    except Exception:
+        tts_wav = lambda t, o: False
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    pieces = []; tts_ok = 0; cursor = {}
+    for i, sent in enumerate(sents):
+        wav = TMP / f"topic_{int(time.time()*1000)}_{i}.wav"
+        has_tts = bool(tts_wav(sent, wav))
+        if has_tts:
+            tts_ok += 1; dur = max(1.0, float(probe(wav).get("duration") or 0) + 0.25)
+        else:
+            dur = max(2.0, min(8.0, len(sent) / 4.0))
+        piece = TMP / f"topic_{int(time.time()*1000)}_{i}.mp4"
+        o = dict(opts); o["subtitle"] = sent
+        if items:
+            src = items[i % len(items)]["path"]; info = probe(src)
+            st = cursor.get(src, 0.0)
+            if st + dur > info["duration"]: st = 0.0
+            cursor[src] = st + dur
+            base = _seg(src, st, min(info["duration"], st + dur), o, "topic")
+        else:
+            base = TMP / f"topic_bg_{int(time.time()*1000)}_{i}.mp4"
+            vf = f"color=c=0x1a1a2e:s={w}x{h}:r=30" + subtitle_filter(sent, opts)
+            run(["ffmpeg", "-y", "-f", "lavfi", "-i", vf, "-f", "lavfi", "-t", str(dur),
+                 "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-t", str(dur),
+                 "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast",
+                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(base)])
+        if has_tts:
+            run(["ffmpeg", "-y", "-i", str(base), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0",
+                 "-af", f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},aresample=48000",
+                 "-t", f"{dur:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", str(piece)])
+        elif items:
+            run(["ffmpeg", "-y", "-i", str(base), "-f", "lavfi", "-t", str(dur),
+                 "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0",
+                 "-t", f"{dur:.3f}", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(piece)])
+        else:
+            piece = base
+        pieces.append(piece)
+    out = OUT / f"{int(time.time())}_topic_video.mp4"
+    concat_files(pieces, out, opts)
+    fixed = TMP / f"topic_fix_{int(time.time()*1000)}.mp4"
+    run(["ffmpeg", "-y", "-v", "error", "-i", str(out), "-c", "copy",
+         "-video_track_timescale", "30", "-movflags", "+faststart", str(fixed)])
+    shutil.move(str(fixed), str(out))
+    if tts_ok == 0:
+        print("主题成片：本机无可用语音合成，已降级为纯字幕版（无配音）", flush=True)
+    elif tts_ok < len(sents):
+        print(f"主题成片：{tts_ok}/{len(sents)} 句有配音，其余为纯字幕段", flush=True)
+    else:
+        print(f"主题成片：共 {len(sents)} 句，配音+画面+字幕完成", flush=True)
+    return [str(out)]
+
 def do_op(payload):
     opts = payload.get("options", {}); _set_out(opts); op = opts.get("op") or ""; items = payload.get("items", [])
     if op == "image_to_video": return op_image_video(opts.get("image_path") or "", opts)
     if op == "long_image": return op_long_image(opts.get("image_path") or "", opts)
     if op == "text_video": return op_text_video(opts)
     if op == "subtitle_convert": return op_subtitle_convert(opts)
-    if not items and opts.get("op") not in ("image_effect","image_convert","image_crop_ratio","image_text","text_merge_split","subtitle_convert","subtitle_shift","classify","image_grid_split","image_grid_join","bilingual","storyboard_folders","simple_synth"): raise ValueError("没有素材")
+    if not items and opts.get("op") not in ("image_effect","image_convert","image_crop_ratio","image_text","text_merge_split","subtitle_convert","subtitle_shift","classify","image_grid_split","image_grid_join","bilingual","storyboard_folders","simple_synth","config_render","topic_video"): raise ValueError("没有素材")
     path = items[0]["path"] if items else ""
     if op == "extract_audio": return op_extract_audio(path, opts)
     if op == "extract_frames": return op_extract_frames(path, opts)
@@ -3245,7 +3548,17 @@ def do_op(payload):
     if op == "spoken_insert": return op_spoken_insert(path, opts)
     if op == "video_correct": return op_video_correct(path, opts)
     if op == "audio_mix": return op_audio_mix(items, opts)
-    if op == "replace_insert": return op_replace_insert(path, opts.get("image_path") or "", opts)
+    if op == "replace_insert":
+        subs = opts.get("sub_paths") or ([opts["image_path"]] if opts.get("image_path") else [])
+        if not subs: raise ValueError("请选择副视频/图片")
+        count = max(1, int(opts.get("output_count") or 1)); outs = []
+        for mi, it in enumerate(items):
+            for n in range(count):
+                o2 = dict(opts)
+                # 多条时副素材轮换、抽取起点错开，避免条条一模一样
+                o2["sub_start"] = float(opts.get("sub_start") or 0) + n * (float(opts.get("sub_len") or 2) + float(opts.get("sub_gap") or 0))
+                outs += op_replace_insert(it["path"], subs[(mi + n) % len(subs)], o2)
+        return outs
     if op == "subtitle_mix": return op_subtitle_mix(items, opts)
     if op == "storyboard_folders": return op_storyboard_folders(opts)
     if op == "simple_synth": return op_simple_synth(opts)
@@ -3261,6 +3574,13 @@ def do_op(payload):
     if op == "single_mix": return op_single_mix(path, opts)
     if op == "bilingual": return op_bilingual(opts)
     if op == "draft_manifest": return op_draft_manifest(items, opts)
+    if op == "silence_cut": return op_silence_cut(path, opts)
+    if op == "subtitle_clip": return op_subtitle_clip(path, opts)
+    if op == "auto_highlight": return op_auto_highlight(path, opts)
+    if op == "lossless_trim": return op_lossless_trim(path, opts)
+    if op == "caption_fix": return op_caption_fix(path, opts)
+    if op == "config_render": return op_config_render(items, opts)
+    if op == "topic_video": return op_topic_video(items, opts)
     if op == "compress":
         o = dict(opts); o["quality"] = "small"; return [str(export_segment(path, 0, probe(path)["duration"], o, OUT / f"{int(time.time())}_compress.mp4"))]
     raise ValueError(f"未实现的操作：{op}")

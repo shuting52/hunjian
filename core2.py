@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""新核心 v5.77：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
+"""新核心 v5.78：二创式逻辑混剪（用户2026-12-11确认方案八条落地）。
 
 链路：入池体检+整句打标 -> 定角度选段（三分区节奏）-> 音画同点切组装
 -> 渲染后转写成片自检 -> 不过自动重拼 -> 补救链保证出片+质检报告明说。
@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.77c"
+CORE_VERSION = "5.78c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
@@ -1881,10 +1881,6 @@ def batch_mix2(items, opts):
 def single_mix2(path, opts):
     """替换插入混剪（单素材）：整句重组一条，按话术顺序/角度排，不再四等分倒序。"""
     items = [{"path": path}]
-    all_units, pool_main, pool_report = build_pool(items, opts)
-    if not pool_main:
-        raise ValueError("素材里没有可用的完整口播句")
-    rng = random.Random(int(opts.get("seed") or time.time_ns()))
     dur = float(probe(path).get("duration") or 0)
     o2 = dict(opts)
     if not o2.get("total_min"):

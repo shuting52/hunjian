@@ -1,4 +1,5 @@
-import os, sys, time, traceback
+import os, sys, time, traceback, threading, zipfile, subprocess, shutil
+import urllib.request, urllib.error
 from pathlib import Path
 import json
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -7,8 +8,9 @@ import app as core
 import license_core
 import update_check
 from version import APP_VERSION
-from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath
+from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
@@ -48,8 +50,113 @@ CARDS = [
     ("压缩视频", "减小文件体积", "op", "compress", "light"),
     ("提取帧", "抽取视频画面帧", "op", "extract_frames", "pic"),
     ("响度统一", "统一音频响度", "op", "audio_normalize", "sub"),
+    ("静音剪除", "自动剪掉没说话的片段", "op", "silence_cut", "split"),
+    ("字幕选段", "选一段字幕剪出对应视频", "op", "subtitle_clip", "sub"),
+    ("长视频切片", "长视频自动剪出高光短片", "op", "auto_highlight", "pic"),
+    ("无损快剪", "不重编码快速裁剪片段", "op", "lossless_trim", "split"),
+    ("字幕生成校正", "自动生成字幕并修错字", "op", "caption_fix", "sub"),
+    ("配置合成", "写一份配置自动合成视频", "op", "config_render", "mix"),
+    ("主题成片", "输入主题自动生成短视频", "op", "topic_video", "light"),
 ]
 CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light")]
+
+# ---------------- 动漫卡通皮肤（v5.78） ----------------
+BASE_DIR = Path(__file__).resolve().parent
+ICON_PATH = BASE_DIR / "assets" / "app_icon.png"
+
+SKIN_QSS = """
+* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #5b4a5a; }
+QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #fff0f6, stop:0.45 #ffeef8, stop:0.75 #e8f6ff, stop:1 #fff7e6); }
+QLabel { background: transparent; }
+QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #e7549a; }
+QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #e7549a; }
+QLabel#statusDot { font-size: 16px; color: #ff8fb8; }
+QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #ff9ec6, stop:0.55 #ffb3d9, stop:1 #8fd8f2);
+    color: white; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 18px; }
+QPushButton { background: #ffffff; border: 2px solid #ffd3e6; border-radius: 14px;
+    padding: 6px 14px; font-weight: bold; }
+QPushButton:hover { background: #fff0f7; border-color: #ff9ec6; }
+QPushButton:pressed { background: #ffe0ef; }
+QPushButton:disabled { background: #f3e8ef; border-color: #e8d5e0; color: #b9a3b4; }
+QPushButton#catBtn { border-radius: 16px; padding: 6px 18px; background: rgba(255,255,255,170); }
+QPushButton#catBtn:checked { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #ff8fb8, stop:1 #ffb3d9); color: white; border-color: #ff8fb8; }
+QPushButton#cardBtn { background: rgba(255,255,255,215); border: 2px solid #ffd9ea;
+    border-radius: 18px; padding: 10px; font-size: 15px; }
+QPushButton#cardBtn:hover { background: #fff5fa; border: 2px solid #ff8fb8; color: #d63384; }
+QPushButton#cardBtn:pressed { background: #ffe6f2; }
+QPushButton#goBtn { font-size: 26px; padding: 18px; color: white; border: none; border-radius: 20px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7eb0, stop:0.55 #ff9ec6, stop:1 #5ec8e8); }
+QPushButton#goBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #ff6ba3, stop:0.55 #ff8fb8, stop:1 #45bde0); }
+QPushButton#goBtn:disabled { background: #eecfe0; color: #fff; }
+QPushButton#stopBtn { font-size: 22px; padding: 12px; color: white; border: none; border-radius: 18px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff8a7a, stop:1 #f25c54); }
+QPushButton#stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ff7a66, stop:1 #e84a42); }
+QPushButton#stopBtn:disabled { background: #f2c4bd; color: #fff; }
+QPushButton#loginBtn { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #ff8fb8, stop:1 #5ec8e8); color: white; padding: 8px 20px; border: none; }
+QPushButton#loginBtn:disabled { background: #eecfe0; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,230);
+    border: 2px solid #ffd3e6; border-radius: 12px; padding: 4px 10px; min-height: 26px;
+    selection-background-color: #ffb3d9; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: #ff8fb8; }
+QComboBox::drop-down { border: none; width: 22px; }
+QListWidget, QTextEdit { background: rgba(255,255,255,215); border: 2px solid #ffd9ea;
+    border-radius: 16px; padding: 6px; }
+QListWidget::item { border-radius: 10px; padding: 4px 8px; }
+QListWidget::item:selected { background: #ffd9ea; color: #a4136b; }
+QCheckBox, QRadioButton { background: transparent; spacing: 6px; }
+QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
+QCheckBox::indicator { border: 2px solid #ffb3d9; border-radius: 6px; background: white; }
+QCheckBox::indicator:checked { background: #ff8fb8; border-color: #ff8fb8; }
+QRadioButton::indicator { border: 2px solid #ffb3d9; border-radius: 10px; background: white; }
+QRadioButton::indicator:checked { background: #ff8fb8; border-color: #ff8fb8; }
+QScrollArea { background: transparent; border: none; }
+QScrollBar:vertical { width: 12px; background: rgba(255,211,230,90); border-radius: 6px; }
+QScrollBar::handle:vertical { background: #ffb3d9; border-radius: 6px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: #ff8fb8; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { height: 12px; background: rgba(255,211,230,90); border-radius: 6px; }
+QScrollBar::handle:horizontal { background: #ffb3d9; border-radius: 6px; min-width: 36px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QProgressBar { border: 2px solid #ffd3e6; border-radius: 10px; background: rgba(255,255,255,200);
+    height: 16px; text-align: center; color: #d63384; font-weight: bold; }
+QProgressBar::chunk { border-radius: 8px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff8fb8, stop:0.5 #ffb3d9, stop:1 #5ec8e8); }
+QGroupBox { border: 2px solid #ffd9ea; border-radius: 16px; margin-top: 10px; background: rgba(255,255,255,140); }
+QMessageBox { background: #fff5fa; }
+"""
+
+def app_icon():
+    """软件图标（assets/app_icon.png）；文件缺失时返回空图标不崩。"""
+    try:
+        if ICON_PATH.exists():
+            return QIcon(str(ICON_PATH))
+    except Exception:
+        pass
+    return QIcon()
+
+def round_pixmap(size=56):
+    """吉祥物头像：图标图圆形裁切；无图返回空 QPixmap。"""
+    try:
+        src = QPixmap(str(ICON_PATH))
+        if src.isNull():
+            return QPixmap()
+        src = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        out = QPixmap(size, size); out.fill(Qt.transparent)
+        painter = QPainter(out); painter.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath(); path.addEllipse(0, 0, size, size)
+        painter.setClipPath(path)
+        painter.drawPixmap((size - src.width()) // 2, (size - src.height()) // 2, src)
+        painter.end()
+        return out
+    except Exception:
+        return QPixmap()
+
+
 
 class Worker(QThread):
     log = Signal(str)
@@ -341,9 +448,9 @@ class ReplaceInsertDialog(QDialog):
         if not mains: self._log("主视频目录没有视频"); return
         if not subs: self._log("副视频目录没有视频/图片"); return
         self.start_btn.setEnabled(False); core.clear_stop()
-        o = self.win.options(); o.update({"op": "replace_insert", "ri_mode": ["overlay", "insert", "both"][self.mode.currentIndex()], "sub_start": self.sub_start.value(), "sub_len": self.sub_len.value(), "sub_gap": self.sub_gap.value(), "main_start": self.main_start.value(), "main_len": self.main_len.value(), "opacity": self.opacity.value(), "sub_effect": ["zoom", "move"][self.sub_effect.currentIndex()]})
+        o = self.win.options(); o.update({"op": "replace_insert", "ri_mode": ["overlay", "insert", "both"][self.mode.currentIndex()], "sub_start": self.sub_start.value(), "sub_len": self.sub_len.value(), "sub_gap": self.sub_gap.value(), "main_start": self.main_start.value(), "main_len": self.main_len.value(), "opacity": self.opacity.value(), "sub_effect": ["zoom", "move"][self.sub_effect.currentIndex()], "image_path": subs[0], "sub_paths": subs, "output_count": self.count.value()})
         if self.out_dir.text(): o["output_dir"] = self.out_dir.text()
-        items = [{"path": mains[0]["path"]}]
+        items = [{"path": m["path"]} for m in mains]
         self.worker = Worker("op", items, o); self.worker.done.connect(self._done); self.worker.failed.connect(lambda e: (self._log(f"失败：{e}"), self.start_btn.setEnabled(True))); self.worker.start()
     def _done(self, files):
         self._log(f"导出成功，共 {len(files)} 个文件"); self.start_btn.setEnabled(True)
@@ -431,10 +538,187 @@ class UpdateWorker(QThread):
         except Exception:
             self.result.emit(None)
 
+
+# ---------------- 软件内更新下载（不跳网页） ----------------
+def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=262144):
+    """流式下载到 dest；progress_cb(done_bytes, total_bytes, speed_bps)。
+    取消时抛 InterruptedError 并删半成品；失败抛异常由调用方转中文提示。"""
+    dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": f"hunjian/{APP_VERSION} updater"})
+    done = 0; start = time.time(); last_emit = 0.0
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp, open(tmp, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or 0)
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("已取消下载")
+                buf = resp.read(chunk)
+                if not buf:
+                    break
+                f.write(buf); done += len(buf)
+                now = time.time()
+                if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
+                    last_emit = now
+                    progress_cb(done, total, done / max(now - start, 0.001))
+        if total and done < total:
+            raise IOError(f"下载不完整：{done}/{total} 字节")
+        tmp.replace(dest)
+        return dest
+    except BaseException:
+        try: tmp.unlink()
+        except Exception: pass
+        raise
+
+def verify_zip(path):
+    """校验 zip 可打开且无损坏条目，返回条目数；坏包抛异常。"""
+    with zipfile.ZipFile(path) as z:
+        bad = z.testzip()
+        if bad:
+            raise IOError(f"安装包损坏（{bad}），请重新下载")
+        return len(z.namelist())
+
+def extract_update(zip_path, out_dir):
+    """安全解压（防路径穿越），返回含 gui.py 的新版根目录。"""
+    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        for name in z.namelist():
+            target = (out_dir / name).resolve()
+            if not str(target).startswith(str(out_dir.resolve())):
+                raise IOError(f"安装包含非法路径：{name}")
+        z.extractall(out_dir)
+    for cand in [out_dir] + [d for d in out_dir.iterdir() if d.is_dir()]:
+        if (cand / "gui.py").exists():
+            return cand
+    return out_dir
+
+def write_update_script(new_dir, app_dir):
+    """生成 Windows 更新脚本：等旧进程退出后覆盖程序文件（不动用户数据目录）并重启。"""
+    script = Path(app_dir) / "updates" / "apply_update.bat"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "echo 正在更新，请勿关闭此窗口...",
+        ":wait",
+        f'tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
+        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json /R:3 /W:1 >nul',
+        "echo 更新完成，正在重启...",
+        f'start "" /D "{app_dir}" run.bat',
+        'del "%~f0"',
+    ]
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return script
+
+class _DownloadWorker(QThread):
+    progress = Signal(int, int, float)
+    done = Signal(str)
+    failed = Signal(str)
+    cancelled = Signal()
+    def __init__(self, url, dest):
+        super().__init__(); self.url, self.dest = url, dest
+        self.cancel_event = threading.Event()
+    def run(self):
+        try:
+            stream_download(self.url, self.dest,
+                            progress_cb=lambda d, tot, sp: self.progress.emit(d, tot, sp),
+                            cancel_event=self.cancel_event)
+            verify_zip(self.dest)
+            self.done.emit(str(self.dest))
+        except InterruptedError:
+            self.cancelled.emit()
+        except Exception as e:
+            self.failed.emit(str(e))
+
+class UpdateDownloadDialog(QDialog):
+    """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
+    def __init__(self, parent, url, version):
+        super().__init__(parent)
+        self.url, self.version = url, version
+        self.setWindowTitle(f"下载新版本 v{version}"); self.resize(560, 300)
+        self.setWindowIcon(app_icon())
+        lay = QVBoxLayout(self)
+        self.info = QLabel(f"正在下载 v{version} 安装包…"); lay.addWidget(self.info)
+        self.bar = QProgressBar(); self.bar.setRange(0, 100); self.bar.setValue(0); lay.addWidget(self.bar)
+        self.detail = QLabel("准备中…"); lay.addWidget(self.detail)
+        row = QHBoxLayout()
+        self.cancel_btn = QPushButton("取消下载"); self.cancel_btn.clicked.connect(self._cancel)
+        self.retry_btn = QPushButton("重试"); self.retry_btn.setVisible(False); self.retry_btn.clicked.connect(self._start)
+        self.web_btn = QPushButton("打开网页下载"); self.web_btn.setVisible(False)
+        self.web_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
+        self.apply_btn = QPushButton("解压并更新"); self.apply_btn.setObjectName("loginBtn")
+        self.apply_btn.setVisible(False); self.apply_btn.clicked.connect(self._apply)
+        for b in [self.cancel_btn, self.retry_btn, self.web_btn, self.apply_btn]: row.addWidget(b)
+        lay.addLayout(row)
+        self.worker = None; self.zip_path = None
+        QTimer.singleShot(100, self._start)
+    def _dest(self):
+        name = self.url.rstrip("/").rsplit("/", 1)[-1] or f"update-v{self.version}.zip"
+        if not name.lower().endswith(".zip"): name += ".zip"
+        return BASE_DIR / "updates" / name
+    def _start(self):
+        self.retry_btn.setVisible(False); self.web_btn.setVisible(False); self.apply_btn.setVisible(False)
+        self.cancel_btn.setVisible(True); self.cancel_btn.setEnabled(True)
+        self.bar.setValue(0); self.info.setText(f"正在下载 v{self.version} 安装包…"); self.detail.setText("连接中…")
+        self.worker = _DownloadWorker(self.url, self._dest())
+        self.worker.progress.connect(self._on_progress)
+        self.worker.done.connect(self._on_done)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.cancelled.connect(self._on_cancelled)
+        self.worker.start()
+    def _on_progress(self, done, total, speed):
+        mb = 1024 * 1024
+        if total:
+            self.bar.setRange(0, 100); self.bar.setValue(int(done * 100 / total))
+            self.detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB　速度 {speed/mb:.1f} MB/s")
+        else:
+            self.bar.setRange(0, 0)
+            self.detail.setText(f"已下载 {done/mb:.1f} MB　速度 {speed/mb:.1f} MB/s")
+    def _on_done(self, path):
+        self.zip_path = Path(path)
+        self.bar.setRange(0, 100); self.bar.setValue(100)
+        self.info.setText("下载完成，安装包校验通过")
+        self.detail.setText(f"已保存到 {path}")
+        self.cancel_btn.setVisible(False); self.apply_btn.setVisible(True)
+    def _on_failed(self, err):
+        self.info.setText("下载失败")
+        self.detail.setText(f"{err}\n可重试，或打开网页手动下载。")
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+    def _on_cancelled(self):
+        self.info.setText("已取消下载"); self.detail.setText("")
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+    def _cancel(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel_event.set(); self.cancel_btn.setEnabled(False); self.info.setText("正在取消…")
+        else:
+            self.reject()
+    def _apply(self):
+        try:
+            out_dir = BASE_DIR / "updates" / f"v{self.version}"
+            if out_dir.exists(): shutil.rmtree(out_dir)
+            new_dir = extract_update(self.zip_path, out_dir)
+        except Exception as e:
+            QMessageBox.warning(self, "解压失败", f"解压失败：{e}"); return
+        if not sys.platform.startswith("win"):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(new_dir)))
+            QMessageBox.information(self, "已解压", f"新版已解压到 {new_dir}，请手动覆盖旧版目录。")
+            self.accept(); return
+        if QMessageBox.question(self, "解压并更新",
+                "将退出软件，自动把新版覆盖到当前目录（素材/输出/缓存不动）并重启。确定更新吗？") != QMessageBox.Yes:
+            return
+        script = write_update_script(new_dir, BASE_DIR)
+        subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        self.accept(); QApplication.quit()
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel_event.set(); self.worker.wait(3000)
+        super().closeEvent(event)
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"AI可视化批量剪辑 v{APP_VERSION}")
+        self.setWindowIcon(app_icon())
         self.resize(1400, 900)
         self.items = []
         self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
@@ -469,24 +753,47 @@ class Main(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("有新版本")
         box.setText(f"发现新版本 v{r['latest_version']}（当前 v{APP_VERSION}）\n\n更新说明：\n{lines}\n\n"
-                    "点「立即更新」打开下载页，下载完整安装包后解压覆盖旧版即可。")
+                    "点「立即更新」在软件内下载安装包，下完一键解压更新，不跳网页。")
         btn_now = box.addButton("立即更新", QMessageBox.AcceptRole)
         btn_later = None if r["force"] else box.addButton("稍后再说", QMessageBox.RejectRole)
         box.setDefaultButton(btn_now)
         box.exec()
         if box.clickedButton() is btn_now:
             if r["download_url"]:
-                QDesktopServices.openUrl(QUrl(r["download_url"]))
+                UpdateDownloadDialog(self, r["download_url"], r["latest_version"]).exec()
             if r["force"]:
-                QApplication.quit()  # 强制更新：去装新版，本版退出
+                QApplication.quit()  # 强制更新：更新流程结束（含取消）后本版退出
         elif r["force"]:
             QApplication.quit()  # 强制更新关弹窗等于退出
     def build(self):
         root = QWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root)
         top = QHBoxLayout()
+        # 吉祥物头像：圆形裁切 + 呼吸浮动动画（只动位置，不卡界面）
+        mascot_box = QWidget(); mascot_box.setFixedSize(64, 64)
+        self.mascot = QLabel(mascot_box); self.mascot.setFixedSize(56, 56)
+        _pm = round_pixmap(56)
+        if not _pm.isNull(): self.mascot.setPixmap(_pm)
+        self.mascot.move(4, 2)
+        self._mascot_anim = QPropertyAnimation(self.mascot, b"pos", self)
+        self._mascot_anim.setDuration(1600)
+        self._mascot_anim.setStartValue(QPoint(4, 1)); self._mascot_anim.setEndValue(QPoint(4, 7))
+        self._mascot_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._mascot_anim.setLoopCount(-1)
+        self._mascot_anim.setDirection(QPropertyAnimation.Forward)
+        # 往返浮动：到顶后反向
+        self._mascot_anim.finished.connect(lambda: None)
+        def _flip():
+            d = self._mascot_anim.direction()
+            self._mascot_anim.setDirection(QPropertyAnimation.Backward if d == QPropertyAnimation.Forward else QPropertyAnimation.Forward)
+            self._mascot_anim.start()
+        # 用状态变化实现 ping-pong（LoopCount=-1 时 finished 不触发，改用定时翻转）
+        self._mascot_anim.setLoopCount(1)
+        self._mascot_anim.finished.connect(_flip)
+        self._mascot_anim.start()
+        top.addWidget(mascot_box)
         title = QLabel(f"AI可视化批量剪辑 v{APP_VERSION}　本地处理 · 素材不上传")
-        title.setStyleSheet("font-size:20px;font-weight:bold;color:#0799ad")
+        title.setObjectName("titleLabel")
         top.addWidget(title); top.addStretch()
         self.update_btn = QPushButton("检查更新")
         self.update_btn.clicked.connect(lambda: self.check_update(manual=True))
@@ -495,7 +802,7 @@ class Main(QMainWindow):
         tabs = QHBoxLayout()
         self.cat_btns = []
         for name, cat in CATS:
-            b = QPushButton(name); b.setCheckable(True)
+            b = QPushButton(name); b.setCheckable(True); b.setObjectName("catBtn")
             b.clicked.connect(lambda _, c=cat: self.set_cat(c))
             tabs.addWidget(b); self.cat_btns.append((cat, b))
         tabs.addStretch(); lay.addLayout(tabs)
@@ -516,7 +823,6 @@ class Main(QMainWindow):
         brow.addWidget(delb); brow.addWidget(clearb); brow.addStretch(); left.addLayout(brow)
         mid.addLayout(left, 2)
         right = QScrollArea(); right.setWidgetResizable(True); right.setMinimumWidth(430)
-        right.setStyleSheet("QScrollBar:vertical{width:14px} QSpinBox,QDoubleSpinBox,QComboBox,QLineEdit{min-height:28px;padding:2px 6px}")
         panel = QWidget(); form = QFormLayout(panel); form.setSpacing(8)
         self.mode_combo = QComboBox()
         for label, val in [("批量混剪", "batch_mix"), ("批量分割", "split"), ("片段拼接", "concat"), ("多屏拼接", "grid")]: self.mode_combo.addItem(label, val)
@@ -577,14 +883,27 @@ class Main(QMainWindow):
             for _w in panel.findChildren(_t):
                 _w.setFocusPolicy(Qt.StrongFocus); _w.installEventFilter(self)
         lay.addLayout(mid)
-        self.status_label = QLabel("就绪"); self.status_label.setStyleSheet("font-size:15px;color:#0799ad")
-        lay.addWidget(self.status_label)
+        status_row = QHBoxLayout()
+        self.status_dot = QLabel("●"); self.status_dot.setObjectName("statusDot")
+        _fx = QGraphicsOpacityEffect(self.status_dot); self.status_dot.setGraphicsEffect(_fx)
+        self._dot_anim = QPropertyAnimation(_fx, b"opacity", self)
+        self._dot_anim.setDuration(900); self._dot_anim.setStartValue(1.0); self._dot_anim.setEndValue(0.25)
+        self._dot_anim.setEasingCurve(QEasingCurve.InOutSine)
+        def _dot_flip():
+            d = self._dot_anim.direction()
+            self._dot_anim.setDirection(QPropertyAnimation.Backward if d == QPropertyAnimation.Forward else QPropertyAnimation.Forward)
+            self._dot_anim.start()
+        self._dot_anim.finished.connect(_dot_flip); self._dot_anim.start()
+        status_row.addWidget(self.status_dot)
+        self.status_label = QLabel("就绪"); self.status_label.setObjectName("statusLabel")
+        status_row.addWidget(self.status_label); status_row.addStretch()
+        lay.addLayout(status_row)
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.setVisible(False); lay.addWidget(self.progress)
         bottom = QHBoxLayout()
         self.logw = QTextEdit(); self.logw.setReadOnly(True); bottom.addWidget(self.logw, 2)
-        go = QPushButton("开始工作"); go.setStyleSheet("font-size:26px;padding:18px;background:#00b7c8;color:white")
+        go = QPushButton("开始工作"); go.setObjectName("goBtn")
         go.clicked.connect(self.start_export); self.go_btn = go
-        stopb = QPushButton("停止工作"); stopb.setStyleSheet("font-size:22px;padding:12px;background:#e05252;color:white")
+        stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
         unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind)
         self.lic_label = QLabel("卡密到期：" + (check_license() if False else ""))
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
@@ -604,6 +923,7 @@ class Main(QMainWindow):
         cards = [x for x in CARDS if cat == "all" or x[4] == cat]
         for i, (name, desc, kind, value, _c) in enumerate(cards):
             b = QPushButton(f"{name}\n{desc}")
+            b.setObjectName("cardBtn")
             b.setMinimumHeight(64)
             b.clicked.connect(lambda _, k=kind, v=value, n=name: self.set_func(k, v, n))
             self.card_grid.addWidget(b, i // 4, i % 4)
@@ -726,7 +1046,7 @@ class ActivationDialog(QDialog):
         super().__init__(); self.setWindowTitle("卡密登录"); self.resize(520, 420)
         lay = QVBoxLayout(self)
         banner = QLabel("批量自动剪辑\n高效视频剪辑"); banner.setAlignment(Qt.AlignCenter)
-        banner.setStyleSheet("background:#0f766e;color:white;font-size:30px;font-weight:bold;padding:26px;")
+        banner.setObjectName("banner")
         lay.addWidget(banner)
         row = QHBoxLayout(); row.addWidget(QLabel("卡密："))
         self.key_edit = QLineEdit(); self.key_edit.setPlaceholderText("请输入卡密"); row.addWidget(self.key_edit)
@@ -739,7 +1059,7 @@ class ActivationDialog(QDialog):
         r3 = QHBoxLayout()
         unbind = QPushButton("解绑"); unbind.clicked.connect(self._unbind)
         self.login_btn = QPushButton("登录"); self.login_btn.setEnabled(False); self.login_btn.clicked.connect(self._activate)
-        self.login_btn.setStyleSheet("background:#0f766e;color:white;padding:8px;")
+        self.login_btn.setObjectName("loginBtn")
         r3.addWidget(unbind); r3.addWidget(self.login_btn); lay.addLayout(r3)
     def _agreement(self):
         d = QDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
@@ -815,6 +1135,8 @@ def check_license():
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyleSheet(SKIN_QSS)
+    app.setWindowIcon(app_icon())
     if "--selftest" not in sys.argv:
         exp = check_license()
         if not exp: return
