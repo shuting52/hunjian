@@ -81,7 +81,10 @@
 .
 ├── app.py              # 老核心：全部功能实现（简易/替换混剪转调 core2）
 ├── core2.py            # 新核心：整句入池/角度选段/二创/成片自检/补救链
-├── gui.py              # PySide6 桌面界面（功能卡、设置、二创开关）
+├── gui.py              # PySide6 桌面界面（功能卡、设置、二创开关、更新弹窗）
+├── version.py          # 版本号唯一出处 APP_VERSION
+├── update_check.py     # 更新检测（多路兜底拉清单、版本比较）
+├── update.json         # 更新清单（发版时改，旧版靠它收到提示）
 ├── license_core.py     # 卡密校验（软件侧）
 ├── cloud_config.json   # 验证服务器地址
 ├── run.bat / start.bat # 启动脚本
@@ -123,6 +126,33 @@ python gui.py                        # 启动界面
 - 二创贴纸/画中画在部分素材上触发不明显；源素材原字幕与自己字幕有双字幕风险。
 - 素材池小时批内相似度偏高；入池逐句核对拒绝率约 25–50%，池会被压缩。
 - 无价格句池的 TTS 补句金额发音清晰度待实听验证。
+
+## 更新系统与发版流程
+
+软件启动后自动检测新版本（异步，不卡界面，网络失败静默跳过）：
+拉取本仓库根目录的 `update.json` 清单，发现新版立即弹窗显示版本号和更新说明，
+点「立即更新」打开下载页，下载完整安装包解压覆盖旧版即可。
+同一版本提示过后当天不再重复弹；界面右上角有「检查更新」手动入口。
+
+清单地址多路兜底（`update_check.py` 的 `UPDATE_URLS`，每路超时 3 秒）：
+`raw.githubusercontent.com` → `cdn.jsdelivr.net` → `ghproxy.net` 镜像。
+
+`update.json` 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `latest_version` | 最新版本号，如 `"5.76"`；比用户当前版大才弹窗 |
+| `download_url` | 完整安装包 zip 直链；发版时改成当版 zip 的直链（GitHub Releases 附件或云存储），不要长期停在 releases/latest 占位地址 |
+| `changelog` | 更新说明数组，弹窗逐条显示 |
+| `force_update` | `true` 时强制更新：弹窗只有「立即更新」，关弹窗等于退出 |
+| `min_supported_version` | 低于此版本的旧版强制更新（即使 `force_update` 为 false） |
+
+发版四步：
+
+1. 改 `version.py` 的 `APP_VERSION` 为新版本号（版本号唯一出处，界面标题和更新检测都读它）。
+2. 打包完整安装包 zip（文件名带版本号），上传到 GitHub Releases 或云存储，拿到直链。
+3. 改仓库根目录 `update.json`：`latest_version` 改新版、`download_url` 改当版 zip 直链、`changelog` 写更新说明，按需设 `force_update` / `min_supported_version`，然后 push。
+4. 旧版本下次启动自动收到更新提示，无需再做任何事。
 
 ## 版本索引
 

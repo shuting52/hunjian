@@ -1,0 +1,12 @@
+{
+  "latest_version": "5.75",
+  "download_url": "https://github.com/shuting52/hunjian/releases/latest",
+  "changelog": [
+    "切点残字根因修复，段间呼吸间隙",
+    "条内去重、钩子完整校验、结尾必须有促单动作句",
+    "二创处理开关：贴纸/特效声/变速/画面推近/画中画/自己的字幕",
+    "成品文件夹只留最终成片，帧率统一30fps"
+  ],
+  "force_update": false,
+  "min_supported_version": "5.75"
+}

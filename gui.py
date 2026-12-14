@@ -5,7 +5,9 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app as core
 import license_core
-from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent
+import update_check
+from version import APP_VERSION
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
@@ -421,22 +423,74 @@ class ModuleDialog(QDialog):
     def _failed(self, e): self.logw.append(f"失败：{e}"); self._reset()
     def _stopped(self): self.logw.append("已停止工作"); self._reset()
 
+class UpdateWorker(QThread):
+    result = Signal(object)  # evaluate 结果 dict，或 None（网络失败/清单坏）
+    def run(self):
+        try:
+            self.result.emit(update_check.check())
+        except Exception:
+            self.result.emit(None)
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AI可视化批量剪辑 v5.75")
+        self.setWindowTitle(f"AI可视化批量剪辑 v{APP_VERSION}")
         self.resize(1400, 900)
         self.items = []
         self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
         self.worker = None
+        self._update_worker = None
         self.build()
+        # 启动后异步检测更新，不卡界面；失败静默跳过
+        QTimer.singleShot(800, lambda: self.check_update(manual=False))
+    def check_update(self, manual=False):
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        if manual:
+            self.update_btn.setEnabled(False); self.update_btn.setText("检查中…")
+        self._update_worker = UpdateWorker()
+        self._update_worker.result.connect(lambda r: self._on_update_result(r, manual))
+        self._update_worker.start()
+    def _on_update_result(self, r, manual):
+        if manual:
+            self.update_btn.setEnabled(True); self.update_btn.setText("检查更新")
+        if r is None:
+            if manual:
+                QMessageBox.information(self, "检查更新", "检查失败，稍后再试")
+            return
+        if not r["has_update"]:
+            if manual:
+                QMessageBox.information(self, "检查更新", f"已是最新版（v{APP_VERSION}）")
+            return
+        if not manual and not r["force"] and update_check.prompted_today(r["latest_version"]):
+            return  # 同一版本今天提示过，不重复弹（强制更新除外）
+        update_check.mark_prompted(r["latest_version"])
+        lines = "\n".join(f"· {x}" for x in r["changelog"]) or "· 修复问题，提升稳定性"
+        box = QMessageBox(self)
+        box.setWindowTitle("有新版本")
+        box.setText(f"发现新版本 v{r['latest_version']}（当前 v{APP_VERSION}）\n\n更新说明：\n{lines}\n\n"
+                    "点「立即更新」打开下载页，下载完整安装包后解压覆盖旧版即可。")
+        btn_now = box.addButton("立即更新", QMessageBox.AcceptRole)
+        btn_later = None if r["force"] else box.addButton("稍后再说", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_now)
+        box.exec()
+        if box.clickedButton() is btn_now:
+            if r["download_url"]:
+                QDesktopServices.openUrl(QUrl(r["download_url"]))
+            if r["force"]:
+                QApplication.quit()  # 强制更新：去装新版，本版退出
+        elif r["force"]:
+            QApplication.quit()  # 强制更新关弹窗等于退出
     def build(self):
         root = QWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root)
         top = QHBoxLayout()
-        title = QLabel("AI可视化批量剪辑 v5.75　本地处理 · 素材不上传")
+        title = QLabel(f"AI可视化批量剪辑 v{APP_VERSION}　本地处理 · 素材不上传")
         title.setStyleSheet("font-size:20px;font-weight:bold;color:#0799ad")
         top.addWidget(title); top.addStretch()
+        self.update_btn = QPushButton("检查更新")
+        self.update_btn.clicked.connect(lambda: self.check_update(manual=True))
+        top.addWidget(self.update_btn)
         lay.addLayout(top)
         tabs = QHBoxLayout()
         self.cat_btns = []
