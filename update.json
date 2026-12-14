@@ -1,12 +1,11 @@
 {
-  "latest_version": "5.81",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.81/ai-batch-editor-v5.81-setup.exe",
+  "latest_version": "5.83",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.83/ai-batch-editor-v5.83-setup.exe",
   "changelog": [
-    "Editkin 功能并入：时间轴编辑、字幕编辑、逐字稿剪辑",
-    "Motion 预设：浮空影片框、透视环绕、双面板、人名条、关键帧运镜",
-    "12 个调色预设+LUT、8 个字幕样式、预设包一键套用",
-    "剪口头禅、自动配乐、变速、防抖、人声降噪"
+    "卡密档位：1小时/1天/1个月/1季度/1年/永久",
+    "到期自动弹续费警告窗，临期提醒",
+    "含断点续传下载修复"
   ],
   "force_update": false,
-  "min_supported_version": "5.80"
+  "min_supported_version": "5.82"
 }
