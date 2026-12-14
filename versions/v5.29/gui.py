@@ -1,0 +1,461 @@
+import os, sys, time, traceback
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import app as core
+from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
+    QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
+    QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup)
+
+CARDS = [
+    ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
+    ("快速合成", "视频多模式快速合成", "op", "quick_synth", "mix"),
+    ("有序分镜组合", "按前后逻辑合成视频", "op", "storyboard", "mix"),
+    ("简易混剪", "多视频抽取混剪合成", "mode", "batch_mix", "mix"),
+    ("无序混剪与合成", "随机合成素材", "mode", "batch_mix", "mix"),
+    ("独立剪辑", "子目录独立混剪合成", "op", "independent", "mix"),
+    ("并列双屏", "视频左右拼接", "op", "split_screen", "grid"),
+    ("口播素材剪辑", "口播与场景素材剪辑", "op", "spoken_insert", "sub"),
+    ("字幕卡点混剪", "一句话一个镜头", "op", "subtitle_slice", "sub"),
+    ("抠像叠加", "抠像叠加其他素材上", "op", "chroma_overlay", "pic"),
+    ("叠化融合", "视频叠化背景之上", "op", "overlay_blend", "mix"),
+    ("简易合成", "多视频合成一起", "mode", "concat", "mix"),
+    ("替换插入混剪", "间隔插入其他视频", "op", "single_mix", "mix"),
+    ("素材循环展示", "显示三个画面展示位置", "op", "cycle_display", "light"),
+    ("上下分屏", "视频上下拼接", "op", "three_screen", "grid"),
+    ("全自动盘点", "盘点视频批量制作", "op", "inventory", "light"),
+    ("有序混剪与合成", "按顺序混剪或合成", "op", "same_order", "mix"),
+    ("视频循环合成", "视频循环到指定时长", "op", "loop_synth", "mix"),
+    ("音频混剪合成", "多个音频顺序随机组合", "op", "audio_mix", "sub"),
+    ("批量分割", "按片段批量导出", "mode", "split", "split"),
+    ("镜头拆分", "按镜头自动切分", "op", "scene_split", "split"),
+    ("停顿分割", "按语气停顿切分", "op", "silence_split", "split"),
+    ("视频裁剪", "多模式裁剪画面", "op", "video_crop_modes", "split"),
+    ("字幕烧录", "SRT字幕烧进画面", "op", "subtitle_burn", "sub"),
+    ("提取音频", "从视频提取声音", "op", "extract_audio", "sub"),
+    ("图片转视频", "图片生成动态视频", "op", "image_to_video", "pic"),
+    ("直播切片整理", "整理直播切片素材", "op", "live_slice", "pic"),
+    ("多屏拼接", "多画面同屏展示", "mode", "grid", "grid"),
+    ("草稿清单", "导出剪辑清单", "op", "draft_manifest", "light"),
+    ("格式转换", "转换视频格式", "op", "convert", "light"),
+    ("压缩视频", "减小文件体积", "op", "compress", "light"),
+    ("提取帧", "抽取视频画面帧", "op", "extract_frames", "pic"),
+    ("响度统一", "统一音频响度", "op", "audio_normalize", "sub"),
+]
+CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light")]
+
+class Worker(QThread):
+    log = Signal(str)
+    done = Signal(list)
+    failed = Signal(str)
+    def __init__(self, kind, payload, opname):
+        super().__init__()
+        self.kind, self.payload, self.opname = kind, payload, opname
+    def stamp(self):
+        t = time.localtime()
+        return f"{t.tm_hour}时{t.tm_min:02d}分{t.tm_sec:02d}秒"
+    def run(self):
+        try:
+            if self.kind == "scan":
+                items = core.scan(self.payload)
+                self.done.emit(items)
+                return
+            opts = self.payload["options"]
+            if self.kind == "export" and opts.get("mode") == "batch_mix":
+                total = max(1, int(opts.get("output_count") or 1))
+                allf = []
+                for i in range(1, total + 1):
+                    o = dict(opts); o["output_count"] = 1; o["seed"] = int(time.time() * 1000) + i * 7919
+                    p = {"items": self.payload["items"], "options": o}
+                    files = core.do_export(p)
+                    allf += files
+                    self.log.emit(f"{self.stamp()} [{self.opname}] 导出第：{i}个视频成功")
+                self.done.emit(allf)
+                return
+            if self.kind == "op":
+                files = core.do_op(self.payload)
+            else:
+                files = core.do_export(self.payload)
+            for f in files:
+                self.log.emit(f"{self.stamp()} [{self.opname}] 合成成功：{os.path.basename(str(f))}")
+            self.done.emit(files)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class MixWorker(QThread):
+    line = Signal(str); done = Signal(int); failed = Signal(str)
+    def __init__(self, folder, opts, count, threads):
+        super().__init__(); self.folder, self.opts, self.count, self.threads = folder, opts, count, threads; self.stop_flag = False
+    def run(self):
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            items = core.scan(self.folder, recursive=self.opts.get("recursive", True))
+            done_n = [0]
+            def one(i):
+                if self.stop_flag: return
+                o = dict(self.opts); o["output_count"] = 1; o["seed"] = int(time.time() * 1000) + i * 7919
+                core.batch_mix(items, o); done_n[0] += 1
+                self.line.emit(f"{time.strftime('%H时%M分%S秒')} [简易混剪] 导出第：{done_n[0]}个视频成功")
+            with ThreadPoolExecutor(max_workers=max(1, self.threads)) as ex: list(ex.map(one, range(self.count)))
+            self.done.emit(done_n[0])
+        except Exception: self.failed.emit(traceback.format_exc())
+
+class SimpleMixDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent); self.setWindowTitle("简易混剪"); self.resize(1080, 760)
+        lay = QVBoxLayout(self); grid = QGridLayout(); lay.addLayout(grid)
+        def dirrow(r, label, chk_text=None):
+            chk = None
+            if chk_text: chk = QCheckBox(chk_text); grid.addWidget(chk, r, 0)
+            grid.addWidget(QLabel(label), r, 1)
+            ed = QLineEdit(); grid.addWidget(ed, r, 2)
+            b1 = QPushButton("选择目录"); b2 = QPushButton("打开目录")
+            grid.addWidget(b1, r, 3); grid.addWidget(b2, r, 4)
+            combo = QComboBox(); combo.addItems(["随机不重复", "顺序使用"]); grid.addWidget(combo, r, 5)
+            tot = QLabel("总数："); grid.addWidget(tot, r, 6)
+            b1.clicked.connect(lambda: self._pick(ed, tot)); b2.clicked.connect(lambda: self._open(ed.text()))
+            return chk, ed, combo, tot
+        self.mat_chk, self.mat_dir, self.mat_combo, self.mat_tot = dirrow(0, "素材目录：")
+        self.mat_tot.setText("素材总数：")
+        self.subfolder = QCheckBox("加载下一级文件夹"); self.subfolder.setChecked(True); grid.addWidget(self.subfolder, 0, 7)
+        self.audio_chk, self.audio_dir, self.audio_combo, self.audio_tot = dirrow(1, "音频目录：", "替换音频")
+        self.intro_chk, self.intro_dir, self.intro_combo, self.intro_tot = dirrow(2, "片头目录：", "加片头")
+        self.outro_chk, self.outro_dir, self.outro_combo, self.outro_tot = dirrow(3, "片尾目录：", "加片尾")
+        self.music_chk, self.music_dir, self.music_combo, self.music_tot = dirrow(4, "音乐目录：", "加背景音乐")
+        r5 = QHBoxLayout()
+        self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 5); self.bgvol.setValue(0.3); self.bgvol.setSingleStep(0.1)
+        self.bg_fade = QCheckBox("背景音淡入淡出")
+        self.fgvol = QDoubleSpinBox(); self.fgvol.setRange(0, 5); self.fgvol.setValue(1); self.fgvol.setSingleStep(0.1)
+        self.fg_fade = QCheckBox("前景音淡入淡出")
+        for w in [QLabel("背景音量："), self.bgvol, QLabel("倍"), self.bg_fade, QLabel("前景音量："), self.fgvol, QLabel("倍"), self.fg_fade]: r5.addWidget(w)
+        lay.addLayout(r5)
+        self.mix_on = QCheckBox("是否混剪 混剪设置，对主素材生效"); self.mix_on.setChecked(True); lay.addWidget(self.mix_on)
+        r6 = QHBoxLayout()
+        self.dur_custom = QRadioButton("自定义时长 随机"); self.dur_custom.setChecked(True)
+        self.dur_min = QDoubleSpinBox(); self.dur_min.setRange(0.5, 60); self.dur_min.setValue(2)
+        self.dur_max = QDoubleSpinBox(); self.dur_max.setRange(0.5, 120); self.dur_max.setValue(3)
+        self.dur_pct = QRadioButton("抽取单个片段的")
+        self.percent = QSpinBox(); self.percent.setRange(1, 100); self.percent.setValue(20)
+        self.from_zero = QCheckBox("从头0秒随机抽取"); self.from_front = QCheckBox("从中前部随机抽取")
+        for w in [self.dur_custom, self.dur_min, QLabel("秒 到"), self.dur_max, QLabel("秒之间"), self.dur_pct, self.percent, QLabel("%时长"), self.from_zero, self.from_front]: r6.addWidget(w)
+        lay.addLayout(r6)
+        lay.addWidget(QLabel("四种时长模式："))
+        r7 = QHBoxLayout()
+        self.tm_range = QRadioButton("生成单个视频时长：随机"); self.tm_range.setChecked(True)
+        self.total_min = QSpinBox(); self.total_min.setRange(1, 3600); self.total_min.setValue(88)
+        self.total_max = QSpinBox(); self.total_max.setRange(1, 7200); self.total_max.setValue(206)
+        self.trim_excess = QCheckBox("裁剪超出时长部分"); self.trim_excess.setChecked(True)
+        self.tm_audio = QRadioButton("生成单个视频时长以选择的替换的音频的时长为准")
+        for w in [self.tm_range, self.total_min, QLabel("秒 到"), self.total_max, QLabel("秒之间"), self.trim_excess, self.tm_audio]: r7.addWidget(w)
+        lay.addLayout(r7)
+        r8 = QHBoxLayout()
+        self.tm_count = QRadioButton("每次使用"); self.count_mat = QSpinBox(); self.count_mat.setRange(1, 500); self.count_mat.setValue(10)
+        self.tm_all = QRadioButton("每次所有素材合成"); self.front_n = QSpinBox(); self.front_n.setRange(0, 100); self.front_n.setValue(3)
+        for w in [self.tm_count, self.count_mat, QLabel("个素材合成"), self.tm_all, QLabel("前几个素材顺序"), self.front_n, QLabel("后面素材全部乱序")]: r8.addWidget(w)
+        lay.addLayout(r8)
+        r9 = QHBoxLayout()
+        self.intro_included = QCheckBox("片头内置【计入生成视频的时长】"); self.intro_included.setChecked(True)
+        self.intro_mix = QCheckBox("片头视频也应用混剪抽取")
+        self.no_repeat = QCheckBox("素材不重复使用"); self.stop_once = QCheckBox("素材使用1次后就停止")
+        self.smart = QCheckBox("智能选取片段（避黑屏/静止）"); self.smart.setChecked(True)
+        for w in [self.intro_included, self.intro_mix, self.no_repeat, self.stop_once, self.smart]: r9.addWidget(w)
+        lay.addLayout(r9)
+        r10 = QHBoxLayout()
+        self.cl_fixed = QRadioButton("固定码率："); self.cl_fixed.setChecked(True)
+        self.bitrate = QSpinBox(); self.bitrate.setRange(200, 50000); self.bitrate.setValue(5000)
+        self.cl_dyn = QRadioButton("动态码率："); self.crf = QSpinBox(); self.crf.setRange(0, 51); self.crf.setValue(23)
+        self.trans_on = QCheckBox("加转场")
+        self.transition = QComboBox()
+        for lab, val in [("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]: self.transition.addItem(lab, val)
+        self.fast = QCheckBox("极速模式[速度更快]")
+        for w in [QLabel("清晰度"), self.cl_fixed, self.bitrate, QLabel("kb/s"), self.cl_dyn, self.crf, QLabel("(0~51) 推荐23"), self.trans_on, QLabel("转场效果："), self.transition, self.fast]: r10.addWidget(w)
+        lay.addLayout(r10)
+        r11 = QHBoxLayout()
+        self.mat_res = QLabel("素材分辨率  竖屏：1080*1920")
+        self.same_res = QPushButton("设置一样的分辨率"); self.same_res.clicked.connect(self._same_res)
+        self.out_res = QComboBox()
+        for lab, val in [("高清 1080*1920 竖版", (1080, 1920)), ("高清 1920*1080 横版", (1920, 1080)), ("1080*1080 方版", (1080, 1080)), ("720*1280 竖版", (720, 1280))]: self.out_res.addItem(lab, val)
+        self.name_mode = QComboBox()
+        for lab, val in [("按第一个素材文件名", "first"), ("默认文件名", "default")]: self.name_mode.addItem(lab, val)
+        for w in [self.mat_res, self.same_res, QLabel("导出分辨率："), self.out_res, QLabel("导出文件名："), self.name_mode]: r11.addWidget(w)
+        lay.addLayout(r11)
+        r12 = QHBoxLayout()
+        self.gpu = QComboBox()
+        for lab, val in [("Nvidia显卡", "nvidia"), ("不使用显卡加速", "none")]: self.gpu.addItem(lab, val)
+        self.gpu_btn = QPushButton("检测本机显卡"); self.gpu_btn.clicked.connect(self._gpu_check)
+        self.flip_on = QCheckBox("左右翻转")
+        self.flip_mode = QComboBox()
+        for lab, val in [("全部左右翻转", "flip"), ("随机左右翻转", "random"), ("间隔左右翻转", "interval")]: self.flip_mode.addItem(lab, val)
+        self.flip_mode.setCurrentIndex(1)
+        for w in [QLabel("显卡加速："), self.gpu, self.gpu_btn, self.flip_on, self.flip_mode]: r12.addWidget(w)
+        lay.addLayout(r12)
+        r13 = QHBoxLayout()
+        self.save_dir = QLineEdit(); self.save_btn = QPushButton("选择目录")
+        self.save_btn.clicked.connect(lambda: self._pick(self.save_dir, None))
+        self.threads = QSpinBox(); self.threads.setRange(1, 16); self.threads.setValue(3)
+        for w in [QLabel("保存目录"), self.save_dir, self.save_btn, QLabel("线程数"), self.threads]: r13.addWidget(w)
+        lay.addLayout(r13)
+        r14 = QHBoxLayout()
+        self.start_btn = QPushButton("开始"); self.stop_btn = QPushButton("停止"); self.open_out = QPushButton("打开目录")
+        self.gen_count = QSpinBox(); self.gen_count.setRange(1, 1000); self.gen_count.setValue(3)
+        self.start_btn.clicked.connect(self._start); self.stop_btn.clicked.connect(self._stop)
+        self.open_out.clicked.connect(lambda: self._open(self.save_dir.text() or str(core.OUT)))
+        for w in [self.start_btn, self.stop_btn, self.open_out, QLabel("生成数量"), self.gen_count, QLabel("个")]: r14.addWidget(w)
+        lay.addLayout(r14)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); lay.addWidget(self.logw)
+        self.worker = None
+    def _pick(self, ed, tot):
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if not d: return
+        ed.setText(d)
+        if tot is not None:
+            try: tot.setText(f"总数：{len(core._dir_videos(d))}")
+            except Exception: pass
+    def _open(self, path):
+        if path: QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+    def _same_res(self):
+        try:
+            items = core.scan(self.mat_dir.text(), recursive=self.subfolder.isChecked())
+            info = core.probe(items[0]["path"]); w, h = int(info.get("width") or 1080), int(info.get("height") or 1920)
+            self.mat_res.setText(f"素材分辨率  {w}*{h}"); self._same = (w, h); self.logw.append(f"已按素材分辨率设置：{w}*{h}")
+        except Exception as e: self.logw.append(f"读取素材分辨率失败：{e}")
+    def _gpu_check(self):
+        try:
+            import subprocess
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=20).stdout
+            self.logw.append("本机显卡加速可用（h264_nvenc）" if "h264_nvenc" in out else "本机未检测到 Nvidia 显卡加速，将自动用普通编码")
+        except Exception as e: self.logw.append(f"检测失败：{e}")
+    def opts(self):
+        w, h = getattr(self, "_same", None) or self.out_res.currentData()
+        tm = "range" if self.tm_range.isChecked() else ("audio" if self.tm_audio.isChecked() else ("count" if self.tm_count.isChecked() else "all"))
+        return {"mode": "batch_mix", "recursive": self.subfolder.isChecked(),
+            "duration_mode": "smart" if self.smart.isChecked() else ("percent" if self.dur_pct.isChecked() else "random"),
+            "dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "percent": self.percent.value(),
+            "start_strategy": "zero" if self.from_zero.isChecked() else ("front" if self.from_front.isChecked() else "random"),
+            "total_mode": tm, "total_min": self.total_min.value(), "total_max": self.total_max.value(),
+            "count_materials": self.count_mat.value(), "front_order": self.front_n.value(),
+            "segments_per_output": 3, "no_repeat": self.no_repeat.isChecked(), "stop_once": self.stop_once.isChecked(),
+            "intro_on": self.intro_chk.isChecked(), "intro_dir": self.intro_dir.text(), "intro_random": self.intro_combo.currentIndex() == 0,
+            "intro_included": self.intro_included.isChecked(), "intro_mix": self.intro_mix.isChecked(),
+            "outro_on": self.outro_chk.isChecked(), "outro_dir": self.outro_dir.text(), "outro_random": self.outro_combo.currentIndex() == 0,
+            "music_on": self.music_chk.isChecked(), "music_dir": self.music_dir.text(), "music_random": self.music_combo.currentIndex() == 0,
+            "audio_on": self.audio_chk.isChecked(), "audio_dir": self.audio_dir.text(), "audio_random": self.audio_combo.currentIndex() == 0,
+            "bgvol": self.bgvol.value(), "fgvol": self.fgvol.value(), "bg_fade": self.bg_fade.isChecked(), "fg_fade": self.fg_fade.isChecked(),
+            "clarity_mode": "fixed" if self.cl_fixed.isChecked() else "dynamic", "bitrate_kbps": self.bitrate.value(), "crf": self.crf.value(),
+            "transition": self.transition.currentData() if self.trans_on.isChecked() else "none", "fast_mode": self.fast.isChecked(),
+            "out_w": w, "out_h": h, "ratio": "9:16", "name_mode": self.name_mode.currentData(), "gpu": self.gpu.currentData(),
+            "flip": self.flip_mode.currentData() if self.flip_on.isChecked() else "none",
+            "smart_dedupe": True, "hook_first": True, "output_dir": self.save_dir.text() or None}
+    def _start(self):
+        if not self.mat_dir.text().strip(): self.logw.append("先选素材目录"); return
+        o = self.opts()
+        if o.get("output_dir"): core.OUT.mkdir(parents=True, exist_ok=True)
+        self.start_btn.setEnabled(False)
+        self.worker = MixWorker(self.mat_dir.text().strip(), o, self.gen_count.value(), self.threads.value())
+        self.worker.line.connect(self.logw.append)
+        self.worker.done.connect(lambda n: (self.logw.append(f"导出完成，共{n}条"), self.start_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(e[-800:]), self.start_btn.setEnabled(True)))
+        self.worker.start()
+    def _stop(self):
+        if self.worker: self.worker.stop_flag = True; self.logw.append("已停止，正在导出的一条会先跑完")
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("AI可视化批量剪辑 v5.29")
+        self.resize(1400, 900)
+        self.items = []
+        self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
+        self.worker = None
+        self.build()
+    def build(self):
+        root = QWidget(); self.setCentralWidget(root)
+        lay = QVBoxLayout(root)
+        top = QHBoxLayout()
+        title = QLabel("AI可视化批量剪辑 v5.29　本地处理 · 素材不上传")
+        title.setStyleSheet("font-size:20px;font-weight:bold;color:#0799ad")
+        top.addWidget(title); top.addStretch()
+        lay.addLayout(top)
+        tabs = QHBoxLayout()
+        self.cat_btns = []
+        for name, cat in CATS:
+            b = QPushButton(name); b.setCheckable(True)
+            b.clicked.connect(lambda _, c=cat: self.set_cat(c))
+            tabs.addWidget(b); self.cat_btns.append((cat, b))
+        tabs.addStretch(); lay.addLayout(tabs)
+        self.card_box = QWidget(); self.card_grid = QGridLayout(self.card_box)
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(self.card_box); sc.setMaximumHeight(300)
+        lay.addWidget(sc)
+        self.set_cat("all")
+        mid = QHBoxLayout()
+        left = QVBoxLayout()
+        row = QHBoxLayout()
+        self.folder_edit = QLineEdit(); self.folder_edit.setPlaceholderText("选好的素材文件夹会显示在这里")
+        pick = QPushButton("选择文件夹导入"); pick.clicked.connect(self.pick_folder)
+        row.addWidget(self.folder_edit); row.addWidget(pick); left.addLayout(row)
+        self.listw = QListWidget(); left.addWidget(self.listw)
+        mid.addLayout(left, 2)
+        right = QScrollArea(); right.setWidgetResizable(True)
+        panel = QWidget(); form = QFormLayout(panel)
+        self.mode_combo = QComboBox()
+        for label, val in [("批量混剪", "batch_mix"), ("批量分割", "split"), ("片段拼接", "concat"), ("多屏拼接", "grid")]: self.mode_combo.addItem(label, val)
+        form.addRow("剪辑模式", self.mode_combo)
+        self.output_count = QSpinBox(); self.output_count.setRange(1, 500); self.output_count.setValue(5)
+        form.addRow("生成数量", self.output_count)
+        self.total_min = QSpinBox(); self.total_min.setRange(0, 3600); self.total_min.setValue(60)
+        self.total_max = QSpinBox(); self.total_max.setRange(0, 3600); self.total_max.setValue(118)
+        r = QHBoxLayout(); r.addWidget(self.total_min); r.addWidget(QLabel("到")); r.addWidget(self.total_max); r.addWidget(QLabel("秒随机"))
+        form.addRow("成品时长", r)
+        self.dur_min = QDoubleSpinBox(); self.dur_min.setRange(0.2, 60); self.dur_min.setValue(2)
+        self.dur_max = QDoubleSpinBox(); self.dur_max.setRange(0.2, 60); self.dur_max.setValue(3)
+        r = QHBoxLayout(); r.addWidget(self.dur_min); r.addWidget(QLabel("到")); r.addWidget(self.dur_max)
+        form.addRow("每段时长", r)
+        self.smart_dur = QCheckBox("智能选取片段（避黑屏/静止，按成品时长自动拼满）"); self.smart_dur.setChecked(True)
+        form.addRow("片段选取", self.smart_dur)
+        self.add_dirs = {}
+        for key, label in [("intro", "加片头"), ("outro", "加片尾"), ("music", "加背景音乐"), ("audio", "替换音频")]:
+            c = QCheckBox(label); e = QLineEdit(); e.setPlaceholderText("选择目录")
+            b = QPushButton("选择目录"); b.clicked.connect(lambda _, ed=e: self.pick_dir(ed))
+            r = QHBoxLayout(); r.addWidget(c); r.addWidget(e); r.addWidget(b)
+            form.addRow("", r); self.add_dirs[key] = (c, e)
+        self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 2); self.bgvol.setSingleStep(0.1); self.bgvol.setValue(0.3)
+        form.addRow("背景音量", self.bgvol)
+        self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:3", "3:4", "原比例"])
+        form.addRow("画面比例", self.ratio)
+        self.quality = QComboBox()
+        for label, val in [("高清", "high"), ("标准", "medium"), ("小文件", "small")]: self.quality.addItem(label, val)
+        form.addRow("清晰度", self.quality)
+        self.duration_mode = QComboBox()
+        for label, val in [("随机抽取", "random"), ("百分比抽取", "percent"), ("智能选段", "smart")]: self.duration_mode.addItem(label, val)
+        form.addRow("时长抽取", self.duration_mode)
+        self.transition = QComboBox()
+        for label, val in [("无转场", "none"), ("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]: self.transition.addItem(label, val)
+        form.addRow("转场", self.transition)
+        self.flip = QComboBox()
+        for label, val in [("不翻转", "none"), ("左右翻转", "flip"), ("随机翻转", "random"), ("间隔翻转", "interval")]: self.flip.addItem(label, val)
+        form.addRow("左右翻转", self.flip)
+        self.color = QComboBox()
+        for label, val in [("原色", "none"), ("鲜艳", "vivid"), ("暖色", "warm"), ("冷色", "cool"), ("柔和", "soft"), ("黑白", "bw")]: self.color.addItem(label, val)
+        form.addRow("调色", self.color)
+        self.checks = {}
+        for key, label, default in [("unordered", "无序混剪", False), ("smart_dedupe", "智能去重", True),
+            ("hook_first", "钩子优先", True), ("quality_gate", "质量门槛", True), ("vary_outputs", "每条差异化", True),
+            ("skip_silence", "跳过静音段", False), ("scene_snap", "镜头切点对齐", False),
+            ("beat_sync", "节拍卡点", False), ("loudnorm", "响度统一", False), ("no_repeat", "素材不重复", False)]:
+            c = QCheckBox(label); c.setChecked(default); self.checks[key] = c; form.addRow("", c)
+        self.outdir = QLineEdit(); ob = QPushButton("选择"); ob.clicked.connect(self.pick_outdir)
+        r = QHBoxLayout(); r.addWidget(self.outdir); r.addWidget(ob); form.addRow("保存目录", r)
+        self.image_path = QLineEdit(); ib = QPushButton("选择"); ib.clicked.connect(lambda: self.pick_file(self.image_path))
+        r = QHBoxLayout(); r.addWidget(self.image_path); r.addWidget(ib); form.addRow("图片/音频文件", r)
+        self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self.pick_file(self.srt_path))
+        r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件", r)
+        self.subtitle = QLineEdit(); form.addRow("字幕文字", self.subtitle)
+        right.setWidget(panel); mid.addWidget(right, 1)
+        lay.addLayout(mid)
+        bottom = QHBoxLayout()
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); bottom.addWidget(self.logw, 2)
+        go = QPushButton("开始导出"); go.setStyleSheet("font-size:26px;padding:18px;background:#00b7c8;color:white")
+        go.clicked.connect(self.start_export); self.go_btn = go
+        vb = QVBoxLayout(); vb.addWidget(go)
+        ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); vb.addWidget(ob2)
+        bottom.addLayout(vb)
+        lay.addLayout(bottom)
+    def set_cat(self, cat):
+        for c, b in self.cat_btns: b.setChecked(c == cat)
+        while self.card_grid.count():
+            w = self.card_grid.takeAt(0).widget()
+            if w: w.deleteLater()
+        cards = [x for x in CARDS if cat == "all" or x[4] == cat]
+        for i, (name, desc, kind, value, _c) in enumerate(cards):
+            b = QPushButton(f"{name}\n{desc}")
+            b.setMinimumHeight(64)
+            b.clicked.connect(lambda _, k=kind, v=value, n=name: self.set_func(k, v, n))
+            self.card_grid.addWidget(b, i // 4, i % 4)
+    def set_func(self, kind, value, name):
+        self.kind, self.value, self.opname = kind, value, name
+        if name == "简易混剪":
+            SimpleMixDialog(self).exec(); return
+        if kind == "mode": self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(value)))
+        self.log(f"已选择功能：{name}")
+    def log(self, t):
+        self.logw.append(str(t))
+    def pick_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "选择素材文件夹")
+        if not d: return
+        self.folder_edit.setText(d)
+        self.log("正在导入素材…")
+        self.worker = Worker("scan", d, "导入")
+        self.worker.done.connect(self.scan_done); self.worker.failed.connect(self.failed)
+        self.worker.start()
+    def scan_done(self, items):
+        self.items = items
+        self.listw.clear()
+        for it in items:
+            dur = it.get("duration") or 0
+            self.listw.addItem(f"{it.get('name') or os.path.basename(it.get('path',''))}　{dur:.1f}秒")
+        self.log(f"导入完成：{len(items)} 条素材")
+    def pick_dir(self, edit):
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if d: edit.setText(d)
+    def pick_outdir(self):
+        d = QFileDialog.getExistingDirectory(self, "选择保存目录")
+        if d: self.outdir.setText(d)
+    def pick_file(self, edit):
+        f, _ = QFileDialog.getOpenFileName(self, "选择文件")
+        if f: edit.setText(f)
+    def open_out(self):
+        d = self.outdir.text().strip() or str(core.OUT)
+        os.makedirs(d, exist_ok=True)
+        if sys.platform.startswith("win"): os.startfile(d)
+        else: os.system(f'xdg-open "{d}" >/dev/null 2>&1 &')
+    def options(self):
+        o = {"mode": self.mode_combo.currentData(), "ratio": self.ratio.currentText(),
+             "quality": self.quality.currentData(), "duration_mode": ("smart" if self.smart_dur.isChecked() else self.duration_mode.currentData()),
+             "dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "percent": 20,
+             "start_strategy": "random", "output_count": self.output_count.value(),
+             "segments_per_output": 3, "total_min": self.total_min.value(),
+             "total_max": self.total_max.value(), "total_duration": 0, "output_dir": self.outdir.text().strip(),
+             "transition": self.transition.currentData(), "flip": self.flip.currentData(),
+             "color_preset": self.color.currentData(), "subtitle": self.subtitle.text(),
+             "image_path": self.image_path.text().strip(), "srt_path": self.srt_path.text().strip(),
+             "fill": "blur", "clarity_mode": "dynamic", "crf": 23, "bitrate_kbps": 5000, "grid_cols": 2,
+             "freeze": 0, "fade": 0, "loop": 1}
+        for k, c in self.checks.items(): o[k] = c.isChecked()
+        for k, (c, e) in self.add_dirs.items(): o[k + "_on"] = c.isChecked(); o[k + "_dir"] = e.text().strip()
+        o["bgvol"] = self.bgvol.value()
+        if self.kind == "op": o["op"] = self.value
+        return o
+    def start_export(self):
+        if not self.items and self.value not in ("image_to_video", "text_video"):
+            QMessageBox.warning(self, "提示", "先选择文件夹导入素材"); return
+        payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in self.items], "options": self.options()}
+        self.go_btn.setEnabled(False)
+        self.log(f"开始导出：{self.opname}")
+        self.worker = Worker("op" if self.kind == "op" else "export", payload, self.opname)
+        self.worker.log.connect(self.log); self.worker.done.connect(self.export_done); self.worker.failed.connect(self.failed)
+        self.worker.start()
+    def export_done(self, files):
+        self.go_btn.setEnabled(True)
+        self.log(f"导出完成，共 {len(files)} 个文件")
+    def failed(self, e):
+        self.go_btn.setEnabled(True)
+        self.log(f"失败：{e}")
+
+def main():
+    app = QApplication(sys.argv)
+    w = Main(); w.show()
+    if "--selftest" in sys.argv:
+        items = core.scan(sys.argv[sys.argv.index("--selftest") + 1])
+        w.scan_done(items)
+        w.total_min.setValue(5); w.total_max.setValue(8); w.output_count.setValue(2)
+        payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in items], "options": w.options()}
+        files = core.do_export(payload)
+        print("SELFTEST", [round(core.probe(f)["duration"], 2) for f in files])
+        return
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()

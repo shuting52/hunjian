@@ -1,0 +1,710 @@
+#!/usr/bin/env python3
+import hashlib, json, math, os, random, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+CACHE = BASE / "cache"; OUT = BASE / "outputs"; TMP = BASE / "tmp"
+for d in (CACHE, OUT, TMP): d.mkdir(parents=True, exist_ok=True)
+FONT_CANDIDATES = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/msyhbd.ttc", "/System/Library/Fonts/PingFang.ttc"]
+FONT = next((f for f in FONT_CANDIDATES if Path(f).exists()), FONT_CANDIDATES[0])
+def _esc(p): return p.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (1080, 1080), "4:5": (864, 1080)}
+QUALITY = {"high": ("18", "medium"), "standard": ("23", "medium"), "fast": ("28", "veryfast"), "small": ("30", "medium")}
+
+def run(cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout)[-3000:])
+    return p.stdout
+
+def probe(path):
+    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration,bit_rate:stream=codec_type,width,height,r_frame_rate:stream_tags=rotate:stream_side_data=rotation", "-of", "json", str(path)])
+    data = json.loads(out)
+    v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+    fps = 30.0
+    try:
+        n, d = v.get("r_frame_rate", "30/1").split("/"); fps = float(n) / float(d or 1)
+    except Exception: pass
+    return {"path": str(path), "name": Path(path).name, "duration": float(data.get("format", {}).get("duration") or 0), "width": int(v.get("width") or 0), "height": int(v.get("height") or 0), "fps": round(fps, 3), "has_audio": any(s.get("codec_type") == "audio" for s in data.get("streams", [])), "bit_rate": int(float(data.get("format", {}).get("bit_rate") or 0)), "rotation": int((v.get("tags") or {}).get("rotate") or 0)}
+
+def numeric_key(p):
+    nums = "".join(re.findall(r"\d+", Path(p).stem))
+    return (int(nums) if nums else 10**18, str(p).lower())
+
+def scan(folder):
+    root = Path(folder).expanduser()
+    if not root.exists(): raise FileNotFoundError(f"文件夹不存在：{root}")
+    files = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_EXT]
+    files = sorted(files, key=lambda p: (numeric_key(p.parent.name), numeric_key(p.name)))[:300]
+    items = []
+    for p in files:
+        try:
+            info = probe(p); info["category"] = p.parent.name if p.parent != root else "根目录"; items.append(info)
+        except Exception as e: items.append({"path": str(p), "name": p.name, "category": p.parent.name, "error": str(e)[:200]})
+    return items
+
+def thumb(path, t):
+    key = hashlib.sha1(f"{path}|{t:.2f}".encode()).hexdigest()
+    out = CACHE / f"{key}.jpg"
+    if not out.exists():
+        run(["ffmpeg", "-y", "-ss", str(max(0, t)), "-i", str(path), "-frames:v", "1", "-vf", "scale=240:-1", "-q:v", "4", str(out)])
+    return out
+
+def ratio_filter(ratio):
+    if ratio not in RATIOS: return "fps=30,setsar=1,format=yuv420p"
+    w, h = RATIOS[ratio]
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p"
+
+def subtitle_filter(text):
+    if not text.strip(): return ""
+    tf = TMP / f"sub_{int(time.time()*1000)}.txt"; tf.write_text(text.strip(), encoding="utf-8")
+    return f",drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize=46:fontcolor=white:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h-130"
+
+def export_segment(path, start, end, opts, out):
+    info = probe(path); dur = max(0.2, end - start); freeze = float(opts.get("freeze") or 0); fade = float(opts.get("fade") or 0)
+    total = dur + freeze
+    fill = opts.get("fill", "crop")
+    if fill in ("pad", "color") and opts.get("ratio") in RATIOS:
+        w, h = RATIOS[opts["ratio"]]; color = opts.get("fill_color") or "black"; vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:{color},fps=30,setsar=1,format=yuv420p"
+    elif fill == "blur" and opts.get("ratio") in RATIOS:
+        w, h = RATIOS[opts["ratio"]]; blur = int(float(opts.get("blur") or 20)); vf = f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur={blur}[bg];[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1,format=yuv420p[vout]"
+    else:
+        vf = ratio_filter(opts.get("ratio", "9:16"))
+    if "[vout]" not in vf:
+        vf += subtitle_filter(opts.get("subtitle", ""))
+        if freeze > 0: vf += f",tpad=stop_mode=clone:stop_duration={freeze}"
+        if fade > 0: vf += f",fade=t=in:st=0:d={fade},fade=t=out:st={max(0,total-fade):.3f}:d={fade}"
+    crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
+    if opts.get("clarity_mode") == "dynamic" and str(opts.get("crf", "")).strip() != "": crf = str(max(0, min(51, int(float(opts["crf"])))))
+    cmd = ["ffmpeg", "-y", "-ss", str(start), "-to", str(end), "-i", str(path)]
+    if "[vout]" in vf:
+        cmd += ["-filter_complex", vf, "-map", "[vout]"]
+        if info["has_audio"]: cmd += ["-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},aresample=48000"]
+        else: cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "1:a:0"]
+    elif info["has_audio"]:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},aresample=48000", "-vf", vf]
+    else:
+        cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-vf", vf]
+    cmd += ["-t", f"{total:.3f}", "-c:v", "libx264", "-preset", preset]
+    if opts.get("clarity_mode") == "fixed": cmd += ["-b:v", f"{int(float(opts.get('bitrate_kbps') or 4000))}k"]
+    else: cmd += ["-crf", crf]
+    cmd += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
+    cmd += ["-movflags", "+faststart", str(out)]
+    run(cmd); return out
+
+def concat_files(files, out, opts):
+    lst = TMP / f"concat_{int(time.time()*1000)}.txt"
+    lst.write_text("".join(f"file '{Path(f).resolve()}'\n" for f in files), encoding="utf-8")
+    crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
+    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c:v", "libx264", "-crf", crf, "-preset", preset, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)])
+    return out
+
+def export_grid(items, opts):
+    chosen = []
+    for it in items[:16]:
+        segs = it.get("segments") or [[0, min(8, probe(it["path"])["duration"] or 8)]]
+        chosen.append((it["path"], float(segs[0][0]), float(segs[0][1])))
+    if not chosen: raise ValueError("没有可合成的素材")
+    if len(chosen) == 1: return export_segment(chosen[0][0], chosen[0][1], chosen[0][2], opts, OUT / f"grid_{int(time.time())}.mp4")
+    cols = int(opts.get("grid_cols") or math.ceil(math.sqrt(len(chosen)))); cols = max(1, min(len(chosen), cols)); rows = math.ceil(len(chosen) / cols)
+    W, H = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); cw, ch = W // cols, H // rows
+    dur = min(max(0.5, e - s) for _, s, e in chosen); dur = min(dur, 20)
+    cmd = ["ffmpeg", "-y"]; filters = []
+    for i, (p, s, e) in enumerate(chosen):
+        cmd += ["-ss", str(s), "-t", str(dur), "-i", str(p)]
+        filters.append(f"[{i}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},fps=30,setsar=1,format=yuv420p[v{i}]")
+    layout = "|".join(f"{(i%cols)*cw}_{(i//cols)*ch}" for i in range(len(chosen)))
+    filters.append("".join(f"[v{i}]" for i in range(len(chosen))) + f"xstack=inputs={len(chosen)}:layout={layout}[v]")
+    out = OUT / f"grid_{int(time.time())}.mp4"
+    crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
+    audio_idx = next((i for i, (pp, _, _) in enumerate(chosen) if probe(pp)["has_audio"]), None)
+    if audio_idx is None:
+        cmd += ["-f", "lavfi", "-t", str(dur), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+        amap = [f"{len(chosen)}:a:0"]
+    else:
+        filters.append(f"[{audio_idx}:a]apad=whole_dur={dur:.3f},atrim=0:{dur:.3f},aresample=48000[a]")
+        amap = ["[a]"]
+    cmd += ["-filter_complex", ";".join(filters), "-map", "[v]", "-map", amap[0], "-t", str(dur), "-c:v", "libx264", "-crf", crf, "-preset", preset, "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
+    run(cmd); return out
+
+def auto_segment(info, opts, rng):
+    dur = float(info.get("duration") or 0)
+    if dur <= 0: return [0, 0]
+    mode = opts.get("duration_mode", "manual")
+    if mode == "percent": seg = dur * max(1, min(100, float(opts.get("percent") or 30))) / 100
+    elif mode == "random": seg = rng.uniform(float(opts.get("dur_min") or 1.5), float(opts.get("dur_max") or 2.0))
+    else: seg = min(dur, float(opts.get("fixed_duration") or dur))
+    seg = max(0.2, min(dur, seg)); latest = max(0, dur - seg)
+    strategy = opts.get("start_strategy", "random")
+    if strategy == "zero": start = 0
+    elif strategy == "front": start = rng.uniform(0, latest / 2) if latest else 0
+    else: start = rng.uniform(0, latest) if latest else 0
+    return [round(start, 3), round(start + seg, 3)]
+
+def prepare_items(items, opts):
+    rng = random.Random(int(opts.get("seed") or 20261203))
+    prepared = []
+    for it in items:
+        info = probe(it["path"]); segs = it.get("segments") or []
+        if opts.get("duration_mode") in ("random", "percent", "fixed") and not segs: segs = [auto_segment(info, opts, rng)]
+        prepared.append({**it, "segments": segs, "category": it.get("category") or Path(it["path"]).parent.name})
+    if opts.get("unordered"): rng.shuffle(prepared)
+    return prepared
+
+def batch_mix(items, opts):
+    rng = random.Random(int(opts.get("seed") or 20261203) + 7)
+    count = max(1, int(opts.get("output_count") or 1)); per = max(1, int(opts.get("segments_per_output") or 3))
+    pool = []
+    for it in items:
+        info = probe(it["path"]); segs = it.get("segments") or [auto_segment(info, opts, rng)]
+        for seg in segs: pool.append((it["path"], float(seg[0]), float(seg[1])))
+    if opts.get("unordered"): rng.shuffle(pool)
+    if not pool: raise ValueError("没有可用片段")
+    results = []; stamp = int(time.time())
+    for n in range(count):
+        chosen = [pool[(n * per + k) % len(pool)] for k in range(per)]
+        files = []
+        for k, (path, s, e) in enumerate(chosen):
+            out = TMP / f"mix_{stamp}_{n}_{k}.mp4"; export_segment(path, s, e, opts, out); files.append(out)
+        final = OUT / f"{stamp}_mix_{n+1:02d}.mp4"; concat_files(files, final, opts); results.append(str(final))
+    return results
+
+def op_extract_audio(path, opts):
+    out = OUT / f"{int(time.time())}_{Path(path).stem[:24]}.mp3"; run(["ffmpeg", "-y", "-i", str(path), "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(out)]); return [str(out)]
+
+def op_extract_frames(path, opts):
+    folder = OUT / f"frames_{int(time.time())}"; folder.mkdir(parents=True, exist_ok=True); fps = opts.get("fps") or "1/2"
+    run(["ffmpeg", "-y", "-i", str(path), "-vf", f"fps={fps}", "-q:v", "3", str(folder / "frame_%05d.jpg")]); return [str(folder)]
+
+def op_convert(path, opts):
+    fmt = (opts.get("format") or "mp4").lower().strip("."); out = OUT / f"{int(time.time())}_{Path(path).stem[:24]}.{fmt}"
+    if fmt in ("mp3", "wav", "m4a", "aac"): run(["ffmpeg", "-y", "-i", str(path), "-vn", str(out)])
+    else: run(["ffmpeg", "-y", "-i", str(path), "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(out)])
+    return [str(out)]
+
+def op_image_video(image, opts):
+    dur = float(opts.get("seconds") or 5); out = OUT / f"{int(time.time())}_image_video.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p" + subtitle_filter(opts.get("subtitle", ""))
+    run(["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-t", str(dur), "-vf", vf, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
+
+def op_long_image(image, opts):
+    dur = float(opts.get("seconds") or 8); out = OUT / f"{int(time.time())}_long_image.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    vf = f"scale={w}:-1,crop={w}:{h}:0:'(in_h-{h})*t/{dur}',fps=30,format=yuv420p"
+    run(["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-t", str(dur), "-vf", vf, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
+
+def op_scene_split(path, opts):
+    info = probe(path); outtxt = run(["ffprobe", "-v", "error", "-show_entries", "frame=pts_time", "-of", "csv=p=0", "-f", "lavfi", f"movie='{path}',select='gt(scene,{float(opts.get('scene_threshold') or 0.35)})'"])
+    cuts = [0.0] + [float(x) for x in outtxt.split() if x.replace('.', '', 1).isdigit()] + [info["duration"]]
+    cuts = sorted(set(round(x, 3) for x in cuts if 0 <= x <= info["duration"]))
+    files = []
+    for i in range(len(cuts)-1):
+        if cuts[i+1] - cuts[i] < 0.3: continue
+        out = OUT / f"{int(time.time())}_scene_{i+1:02d}.mp4"; export_segment(path, cuts[i], cuts[i+1], opts, out); files.append(str(out))
+    return files or [str(export_segment(path, 0, info["duration"], opts, OUT / f"{int(time.time())}_scene_01.mp4"))]
+
+def op_fixed_slice(path, opts):
+    info = probe(path); step = float(opts.get("seconds") or 15); files = []; t = 0; i = 1
+    while t < info["duration"]:
+        out = OUT / f"{int(time.time())}_slice_{i:02d}.mp4"; export_segment(path, t, min(info["duration"], t+step), opts, out); files.append(str(out)); t += step; i += 1
+    return files
+
+def op_silence_split(path, opts):
+    p = subprocess.run(["ffmpeg", "-i", str(path), "-af", f"silencedetect=noise={opts.get('noise') or '-35dB'}:d={opts.get('silence_seconds') or 0.6}", "-f", "null", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    starts = [float(x) for x in re.findall(r"silence_start: ([0-9.]+)", p.stderr)]; ends = [float(x) for x in re.findall(r"silence_end: ([0-9.]+)", p.stderr)]
+    info = probe(path); cuts = [0.0]
+    for s, e in zip(starts, ends): cuts.append(round((s+e)/2, 3))
+    cuts.append(info["duration"]); files = []
+    for i in range(len(cuts)-1):
+        if cuts[i+1]-cuts[i] < 0.3: continue
+        out = OUT / f"{int(time.time())}_pause_{i+1:02d}.mp4"; export_segment(path, cuts[i], cuts[i+1], opts, out); files.append(str(out))
+    return files or op_fixed_slice(path, opts)
+
+def op_subtitle_burn(path, opts):
+    srt = opts.get("srt_path") or ""
+    if not srt or not Path(srt).exists(): raise ValueError("请填写存在的SRT字幕路径")
+    out = OUT / f"{int(time.time())}_subtitle.mp4"; vf = ratio_filter(opts.get("ratio", "9:16")) + f",subtitles='{_esc(srt)}'"
+    run(["ffmpeg", "-y", "-i", str(path), "-vf", vf, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(out)]); return [str(out)]
+
+def _ts_to_sec(ts):
+    ts = ts.strip().replace(",", "."); parts = ts.split(":")
+    if len(parts) == 3: h, m, s = parts
+    elif len(parts) == 2: h, m, s = "0", parts[0], parts[1]
+    else: raise ValueError(f"字幕时间格式不对：{ts}")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+def parse_subtitles(path):
+    text = Path(path).read_text(encoding="utf-8-sig", errors="ignore").replace("\r\n", "\n")
+    cues = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = [l.strip() for l in block.strip().split("\n") if l.strip() != ""]
+        ti = next((i for i, l in enumerate(lines) if "-->" in l), None)
+        if ti is None: continue
+        a, b = lines[ti].split("-->", 1); b = b.strip().split()[0]
+        body = re.sub(r"<[^>]+>", "", " ".join(lines[ti+1:])).strip()
+        if body: cues.append((_ts_to_sec(a), _ts_to_sec(b), body))
+    if not cues: raise ValueError("字幕文件里没有可识别的字幕条目（支持SRT/VTT）")
+    return cues
+
+def _fmt_ts(sec, comma=True):
+    ms = int(round(sec * 1000)); h, ms = divmod(ms, 3600000); m, ms = divmod(ms, 60000); s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{',' if comma else '.'}{ms:03d}"
+
+def op_subtitle_convert(opts):
+    src = opts.get("srt_path") or ""
+    if not src or not Path(src).exists(): raise ValueError("请填写存在的字幕路径（SRT/VTT）")
+    fmt = (opts.get("format") or "vtt").lower().strip(".")
+    if fmt not in ("srt", "vtt", "ass", "txt"): raise ValueError("字幕目标格式只支持 srt/vtt/ass/txt")
+    cues = parse_subtitles(src); out = OUT / f"{int(time.time())}_{Path(src).stem[:24]}.{fmt}"
+    if fmt == "srt": txt = "\n\n".join(f"{i+1}\n{_fmt_ts(s)} --> {_fmt_ts(e)}\n{t}" for i, (s, e, t) in enumerate(cues)) + "\n"
+    elif fmt == "vtt": txt = "WEBVTT\n\n" + "\n\n".join(f"{_fmt_ts(s, False)} --> {_fmt_ts(e, False)}\n{t}" for s, e, t in cues) + "\n"
+    elif fmt == "txt": txt = "\n".join(t for _, _, t in cues) + "\n"
+    else:
+        head = "[Script Info]\nTitle: converted\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Microsoft YaHei,48,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,0,2,20,20,60,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        def ats(sec):
+            cs = int(round(sec * 100)); h, cs = divmod(cs, 360000); m, cs = divmod(cs, 6000); s, cs = divmod(cs, 100); return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+        txt = head + "\n".join(f"Dialogue: 0,{ats(s)},{ats(e)},Default,,0,0,0,,{t}" for s, e, t in cues) + "\n"
+    out.write_text(txt, encoding="utf-8"); return [str(out)]
+
+def op_subtitle_slice(path, opts):
+    srt = opts.get("srt_path") or ""
+    if not srt or not Path(srt).exists(): raise ValueError("请填写存在的SRT/VTT字幕路径")
+    cues = parse_subtitles(srt); info = probe(path); pad = max(0.0, min(float(opts.get("pad") or 0), 2.0)); files = []
+    for i, (s, e, t) in enumerate(cues):
+        s2, e2 = max(0.0, s - pad), min(info["duration"], e + pad)
+        if e2 - s2 < 0.3: continue
+        out = OUT / f"{int(time.time())}_subslice_{i+1:03d}.mp4"; export_segment(path, s2, e2, opts, out); files.append(str(out))
+    if not files: raise ValueError("字幕时间与视频时长对不上，没有可切的片段")
+    return files
+
+def op_audio_normalize(path, opts):
+    if not probe(path)["has_audio"]: raise ValueError("这个素材没有音频轨，无法做响度统一")
+    out = OUT / f"{int(time.time())}_{Path(path).stem[:24]}_loudnorm.mp4"
+    run(["ffmpeg", "-y", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", str(out)])
+    return [str(out)]
+
+def op_text_video(opts):
+    dur = float(opts.get("seconds") or 5); out = OUT / f"{int(time.time())}_text_video.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); text = opts.get("subtitle") or "文字视频"
+    tf = TMP / f"text_{int(time.time()*1000)}.txt"; tf.write_text(text, encoding="utf-8")
+    vf = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize=54:fontcolor=white:borderw=3:x='w-mod(t*120\,w+text_w)':y=(h-text_h)/2"
+    run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r=30:d={dur}", "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
+
+def parse_srt(path):
+    text = Path(path).read_text(encoding="utf-8", errors="ignore"); out = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        m = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", block)
+        if not m: continue
+        g = [int(x) for x in m.groups()]; start = g[0]*3600+g[1]*60+g[2]+g[3]/1000; end = g[4]*3600+g[5]*60+g[6]+g[7]/1000
+        lines = [x for x in block.splitlines() if x.strip() and not x.strip().isdigit() and "-->" not in x]
+        out.append((start, end, " ".join(lines)))
+    return out
+
+def fmt_srt_time(t):
+    h = int(t//3600); m = int((t%3600)//60); sec = t%60; return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
+
+def op_chroma_overlay(bg, green, opts):
+    out = OUT / f"{int(time.time())}_chroma.mp4"; sim = float(opts.get("similarity") or 0.13); blend = float(opts.get("blend") or 0.02); x = int(float(opts.get("x") or 0)); y = int(float(opts.get("y") or 0))
+    fc = f"[1:v]chromakey=0x00FF00:{sim}:{blend}[fg];[0:v][fg]overlay={x}:{y}:shortest=1,format=yuv420p"
+    run(["ffmpeg", "-y", "-i", str(bg), "-i", str(green), "-filter_complex", fc, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(out)]); return [str(out)]
+
+def op_image_effect(image, opts):
+    dur = float(opts.get("seconds") or 3); out = OUT / f"{int(time.time())}_image_effect.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); effect = opts.get("effect") or "zoom_in"; frames = int(dur*30)
+    if effect == "zoom_out": z = f"zoompan=z='max(1.5-0.0015*on,1)':d={frames}:s={w}x{h}:fps=30"
+    elif effect == "pan_left": z = f"scale={int(w*1.2)}:{h},crop={w}:{h}:'(in_w-{w})*t/{dur}':0,fps=30"
+    elif effect == "shake": z = f"scale={int(w*1.05)}:{int(h*1.05)},crop={w}:{h}:'(in_w-{w})/2+sin(t*40)*8':'(in_h-{h})/2+cos(t*37)*8',fps=30"
+    else: z = f"zoompan=z='min(1+0.0015*on,1.5)':d={frames}:s={w}x{h}:fps=30"
+    run(["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-t", str(dur), "-vf", z+",format=yuv420p", "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
+
+def split_ranges(duration, opts):
+    mode = opts.get("split_mode") or "fixed"; rng = random.Random(int(opts.get("seed") or 7))
+    if mode == "average":
+        n = max(1, int(float(opts.get("parts") or 4))); step = duration/n; return [(i*step, min(duration, (i+1)*step)) for i in range(n)]
+    if mode == "random":
+        out=[]; t=0
+        while t < duration:
+            seg = rng.uniform(float(opts.get("dur_min") or 1.5), float(opts.get("dur_max") or 2)); out.append((t, min(duration, t+seg))); t += seg
+        return out
+    if mode == "head_percent":
+        return [(0, duration*float(opts.get("percent") or 20)/100)]
+    if mode == "tail":
+        sec=float(opts.get("seconds") or 5); return [(max(0,duration-sec), duration)]
+    if mode == "start":
+        st=float(opts.get("start") or 0); sec=float(opts.get("seconds") or 5); return [(st, min(duration, st+sec))]
+    step=float(opts.get("seconds") or 15); return [(t, min(duration,t+step)) for t in [i*step for i in range(int(duration//step)+1)] if t<duration]
+
+def op_split_modes(path, opts, audio=False):
+    info=probe(path); files=[]
+    for i,(a,b) in enumerate(split_ranges(info["duration"], opts),1):
+        if b-a<0.2: continue
+        if audio:
+            out=OUT/f"{int(time.time())}_audio_split_{i:02d}.mp3"; run(["ffmpeg","-y","-ss",str(a),"-to",str(b),"-i",str(path),"-vn","-c:a","libmp3lame","-q:a","2",str(out)])
+        else:
+            out=OUT/f"{int(time.time())}_split_{i:02d}.mp4"; export_segment(path,a,b,opts,out)
+        files.append(str(out))
+    return files
+
+def op_classify(folder, opts):
+    root=Path(folder); outroot=OUT/f"classified_{int(time.time())}"; outroot.mkdir(parents=True,exist_ok=True); count=0
+    for p in root.rglob("*"):
+        if not p.is_file(): continue
+        group="other"
+        if p.suffix.lower() in VIDEO_EXT:
+            try:
+                info=probe(p); group="landscape" if info["width"]>info["height"] else "portrait" if info["height"]>info["width"] else "square"
+            except Exception: group="unknown"
+        elif p.suffix.lower() in (".jpg",".jpeg",".png",".webp",".gif"): group="images"
+        dest=outroot/group; dest.mkdir(exist_ok=True); shutil.copy2(p,dest/p.name); count+=1
+    return [str(outroot)]
+
+def op_image_convert(image, opts):
+    fmt=(opts.get("format") or "png").lower().strip("."); out=OUT/f"{int(time.time())}_image.{fmt}"; run(["ffmpeg","-y","-i",str(image),str(out)]); return [str(out)]
+
+def op_image_crop_ratio(image, opts):
+    w,h=RATIOS.get(opts.get("ratio","9:16"),(720,1280)); fmt=(opts.get("format") or "png").lower().strip("."); out=OUT/f"{int(time.time())}_image_ratio.{fmt}"
+    run(["ffmpeg","-y","-i",str(image),"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",str(out)]); return [str(out)]
+
+def op_image_text(image, opts):
+    out=OUT/f"{int(time.time())}_image_text.png"; run(["ffmpeg","-y","-i",str(image),"-vf",subtitle_filter(opts.get("subtitle") or "文字"),str(out)]); return [str(out)]
+
+def op_subtitle_convert(srt, opts):
+    cues=parse_srt(srt); fmt=(opts.get("format") or "vtt").lower().strip("."); out=OUT/f"{int(time.time())}_subtitle.{fmt}"
+    if fmt=="txt": out.write_text("\n".join(c[2] for c in cues),encoding="utf-8")
+    elif fmt=="vtt": out.write_text("WEBVTT\n\n"+"\n\n".join(f"{fmt_srt_time(a).replace(',', '.')} --> {fmt_srt_time(b).replace(',', '.')}\n{t}" for a,b,t in cues),encoding="utf-8")
+    elif fmt=="ass": out.write_text("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"+"\n".join(f"Dialogue: 0,{fmt_srt_time(a).replace(',', '.')},{fmt_srt_time(b).replace(',', '.')},Default,,0,0,0,,{t}" for a,b,t in cues),encoding="utf-8")
+    else: out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(a)} --> {fmt_srt_time(b)}\n{t}" for i,(a,b,t) in enumerate(cues,1)),encoding="utf-8")
+    return [str(out)]
+
+def op_live_slice(path, opts):
+    srt=opts.get("srt_path") or str(Path(path).with_suffix(".srt")); cues=parse_srt(srt); gap=float(opts.get("gap_ms") or 500)/1000; minsec=float(opts.get("min_seconds") or 10); groups=[]
+    for a,b,t in cues:
+        if groups and (a-groups[-1][1]<=gap or b-a<minsec): groups[-1]=(groups[-1][0],b,groups[-1][2]+" "+t)
+        else: groups.append((a,b,t))
+    files=[]
+    for i,(a,b,t) in enumerate(groups,1):
+        out=OUT/f"{int(time.time())}_live_{i:02d}.mp4"; export_segment(path,a,b,opts,out); files.append(str(out))
+    return files
+
+def op_loop_synth(path, opts):
+    info=probe(path); target=float(opts.get("seconds") or 15); out=OUT/f"{int(time.time())}_loop.mp4"; loops=max(1,int(target/max(info["duration"],0.1))+1)
+    run(["ffmpeg","-y","-stream_loop",str(loops),"-i",str(path),"-t",str(target),"-vf",ratio_filter(opts.get("ratio","9:16")),"-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_audio_process(path, opts):
+    out=OUT/f"{int(time.time())}_audio_process.mp3"; af=[]
+    if opts.get("volume"): af.append(f"volume={opts['volume']}")
+    if opts.get("speed"): af.append(f"atempo={opts['speed']}")
+    if opts.get("loudnorm"): af.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+    if not af: af=["loudnorm=I=-14:TP=-1.5:LRA=11"]
+    run(["ffmpeg","-y","-i",str(path),"-vn","-af",",".join(af),"-c:a","libmp3lame","-q:a","2",str(out)]); return [str(out)]
+
+def op_text_merge_split(opts):
+    text=opts.get("subtitle") or ""; mode=opts.get("split_mode") or "line"; folder=OUT/f"text_{int(time.time())}"; folder.mkdir(parents=True,exist_ok=True)
+    parts=[x.strip() for x in text.splitlines() if x.strip()] if mode=="line" else [x.strip() for x in re.split(r"[。！？!?；;]", text) if x.strip()]
+    for i,part in enumerate(parts,1): (folder/f"{i:03d}.txt").write_text(part,encoding="utf-8")
+    return [str(folder)]
+
+def op_add_audio(path, audio, opts):
+    out=OUT/f"{int(time.time())}_add_audio.mp4"; run(["ffmpeg","-y","-i",str(path),"-i",str(audio),"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-shortest",str(out)]); return [str(out)]
+
+def op_subtitle_shift(srt, opts):
+    shift=float(opts.get("seconds") or 0); cues=parse_srt(srt); out=OUT/f"{int(time.time())}_shifted.srt"
+    out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(max(0,a+shift))} --> {fmt_srt_time(max(0,b+shift))}\n{t}" for i,(a,b,t) in enumerate(cues,1)),encoding="utf-8"); return [str(out)]
+
+def op_inventory(items, opts):
+    files=[]
+    for i,it in enumerate(items):
+        info=probe(it["path"]); out=TMP/f"inv_{int(time.time())}_{i}.mp4"; export_segment(it["path"],0,info["duration"],opts,out); files.append(out)
+    final=OUT/f"{int(time.time())}_inventory.mp4"; concat_files(files,final,opts); return [str(final)]
+
+def op_subtitle_extract(path, opts):
+    wav=TMP/f"asr_{int(time.time())}.wav"; run(["ffmpeg","-y","-i",str(path),"-vn","-ac","1","-ar","16000",str(wav)])
+    out=OUT/f"{int(time.time())}_subtitle.srt"; script=TMP/f"asr_{int(time.time())}.py"
+    script.write_text("from faster_whisper import WhisperModel\nimport sys\nm=WhisperModel('tiny', device='cpu', compute_type='int8')\nsegs,_=m.transcribe(sys.argv[1], language='zh')\n\ndef f(t):\n h=int(t//3600); m=int((t%3600)//60); s=t%60; return f'{h:02d}:{m:02d}:{s:06.3f}'.replace('.',',')\nwith open(sys.argv[2],'w',encoding='utf-8') as o:\n for i,s in enumerate(segs,1): o.write(f'{i}\\n{f(s.start)} --> {f(s.end)}\\n{s.text.strip()}\\n\\n')\n",encoding="utf-8")
+    py="/home/hatch/workspace/tools/whisper-venv/bin/python"; run([py,"-u",str(script),str(wav),str(out)]); return [str(out)]
+
+
+def _seg(path,a,b,opts,name):
+    out=TMP/f"{name}_{int(time.time()*1000)}.mp4"; export_segment(path,a,b,opts,out); return out
+
+def op_allocate(folder,opts):
+    root=Path(folder); outroot=OUT/f"allocate_{int(time.time())}"; outroot.mkdir(parents=True,exist_ok=True)
+    files=[x for x in root.rglob("*") if x.is_file()]; per=max(1,int(float(opts.get("parts") or 5)))
+    for i,f in enumerate(files):
+        d=outroot/f"group_{i//per+1:02d}"; d.mkdir(exist_ok=True); shutil.copy2(f,d/f.name)
+    return [str(outroot)]
+
+def op_image_grid_split(image,opts):
+    n=int(float(opts.get("parts") or 4)); cols=2 if n<=4 else 3; rows=(n+cols-1)//cols; outdir=OUT/f"grid_split_{int(time.time())}"; outdir.mkdir(parents=True,exist_ok=True)
+    run(["ffmpeg","-y","-i",str(image),"-vf",f"crop=iw/{cols}:ih/{rows}:mod(n\\,{cols})*iw/{cols}:floor(n/{cols})*ih/{rows}","-frames:v",str(n),str(outdir/"tile_%02d.png")]); return [str(outdir)]
+
+def op_image_grid_join(opts):
+    folder=Path(opts.get("image_path") or ""); imgs=[x for x in folder.rglob("*") if x.suffix.lower() in (".jpg",".jpeg",".png",".webp")][:9]
+    if not imgs: raise ValueError("没有图片")
+    cols=3; rows=(len(imgs)+cols-1)//cols; out=OUT/f"{int(time.time())}_grid_join.png"; inputs=[]; fc=""
+    for i,im in enumerate(imgs): inputs+=["-i",str(im)]; fc+=f"[{i}:v]scale=360:360:force_original_aspect_ratio=increase,crop=360:360[v{i}];"
+    fc+="".join(f"[v{i}]" for i in range(len(imgs)))+f"xstack=inputs={len(imgs)}:grid={cols}x{rows}:fill=black"
+    run(["ffmpeg","-y",*inputs,"-filter_complex",fc,str(out)]); return [str(out)]
+
+def op_video_crop_modes(path,opts):
+    pct=float(opts.get("percent") or 80)/100; out=OUT/f"{int(time.time())}_crop.mp4"
+    run(["ffmpeg","-y","-i",str(path),"-vf",f"crop=iw*{pct}:ih*{pct}:(iw-iw*{pct})/2:(ih-ih*{pct})/2,fps=30,format=yuv420p","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_smart_ratio(path,opts):
+    w,h=RATIOS.get(opts.get("ratio","9:16"),(720,1280)); out=OUT/f"{int(time.time())}_smart_ratio.mp4"
+    run(["ffmpeg","-y","-i",str(path),"-vf",f"scale={int(w*1.25)}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:'(in_w-{w})*(0.5+0.5*sin(t*0.5))':'(in_h-{h})/2',fps=30,format=yuv420p","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_frame_template(path,opts):
+    info=probe(path); cuts=split_ranges(info["duration"],opts); out=OUT/f"{int(time.time())}_frame_template.json"
+    out.write_text(json.dumps({"source":str(path),"cuts":cuts},ensure_ascii=False),encoding="utf-8"); return [str(out)]
+
+def op_same_frame(path,opts):
+    tpl=json.loads(Path(opts.get("srt_path") or "").read_text(encoding="utf-8")); files=[]
+    for a,b in tpl.get("cuts",[]): files.append(_seg(path,float(a),float(b),opts,"sameframe"))
+    out=OUT/f"{int(time.time())}_same_frame.mp4"; concat_files(files,out,opts); return [str(out)]
+
+def op_split_screen(items,opts):
+    count=int(float(opts.get("parts") or 4)); o=dict(opts); o["grid_cols"]=2 if count<=4 else 3 if count<=9 else 4
+    return [str(export_grid(items[:count],o))]
+
+def op_three_screen(items,opts):
+    o=dict(opts); o["grid_cols"]=1; return [str(export_grid(items[:3],o))]
+
+def op_storyboard(items,opts):
+    files=[]
+    for it in items:
+        info=probe(it["path"]); files.append(_seg(it["path"],0,min(info["duration"],float(opts.get("seconds") or 5)),opts,"story"))
+    out=OUT/f"{int(time.time())}_storyboard.mp4"; concat_files(files,out,opts); return [str(out)]
+
+def op_independent(items,opts):
+    outs=[]
+    for i,it in enumerate(items):
+        info=probe(it["path"]); out=OUT/f"{int(time.time())}_independent_{i+1:02d}.mp4"; export_segment(it["path"],0,info["duration"],opts,out); outs.append(str(out))
+    return outs
+
+def op_multi_process(path,opts):
+    out=OUT/f"{int(time.time())}_multi.mp4"; speed=float(opts.get("speed") or 1)
+    vf=f"hflip,setpts=PTS/{speed},fps=30,format=yuv420p" if opts.get("flip") else f"setpts=PTS/{speed},fps=30,format=yuv420p"
+    af=f"atempo={speed}" if 0.5<=speed<=2 else "anull"
+    run(["ffmpeg","-y","-i",str(path),"-vf",vf,"-af",af,"-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_mv_make(items,opts):
+    audio=opts.get("image_path") or ""; files=[]
+    for it in items:
+        info=probe(it["path"]); files.append(_seg(it["path"],0,info["duration"],opts,"mv"))
+    base=TMP/f"mv_base_{int(time.time())}.mp4"; concat_files(files,base,opts); return op_add_audio(base,audio,opts)
+
+def op_overlay_blend(path,opts):
+    top=opts.get("image_path") or ""; out=OUT/f"{int(time.time())}_blend.mp4"
+    run(["ffmpeg","-y","-i",str(path),"-i",str(top),"-filter_complex","[1:v]format=yuva420p,colorchannelmixer=aa=0.5[top];[0:v][top]overlay=0:0:shortest=1,format=yuv420p","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_spoken_insert(path,opts):
+    ins=opts.get("image_path") or ""; at=float(opts.get("seconds") or 3); out=OUT/f"{int(time.time())}_spoken_insert.mp4"
+    run(["ffmpeg","-y","-i",str(path),"-i",str(ins),"-filter_complex",f"[1:v]scale=240:-1[ins];[0:v][ins]overlay=W-w-20:20:enable='gte(t,{at})':shortest=1,format=yuv420p","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_video_correct(path,opts):
+    out=OUT/f"{int(time.time())}_correct.mp4"; run(["ffmpeg","-y","-i",str(path),"-vf","cropdetect=24:16:0,fps=30,format=yuv420p","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(out)]); return [str(out)]
+
+def op_audio_mix(items,opts):
+    lst=TMP/f"amix_{int(time.time())}.txt"; lst.write_text("".join(f"file '{Path(x['path']).resolve()}'\n" for x in items),encoding="utf-8"); out=OUT/f"{int(time.time())}_audio_mix.mp3"
+    run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(lst),"-c:a","libmp3lame","-q:a","2",str(out)]); return [str(out)]
+
+def op_audio_highlight(path,opts):
+    a=float(opts.get("start") or 0); b=a+float(opts.get("seconds") or 15); out=OUT/f"{int(time.time())}_highlight.mp3"
+    run(["ffmpeg","-y","-ss",str(a),"-to",str(b),"-i",str(path),"-vn","-c:a","libmp3lame","-q:a","2",str(out)]); return [str(out)]
+
+def op_cycle_display(path,opts):
+    return op_spoken_insert(path,opts)
+
+def op_quick_synth(items,opts):
+    return op_storyboard(items,opts)
+
+def op_same_order(items,opts):
+    return op_storyboard(items,opts)
+
+def op_single_mix(path,opts):
+    info=probe(path); cuts=split_ranges(info["duration"],dict(opts,split_mode="average",parts=4)); files=[_seg(path,a,b,opts,"single") for a,b in reversed(cuts)]
+    out=OUT/f"{int(time.time())}_single_mix.mp4"; concat_files(files,out,opts); return [str(out)]
+
+def op_bilingual(opts):
+    a=parse_srt(opts.get("srt_path") or ""); b=parse_srt(opts.get("image_path") or ""); out=OUT/f"{int(time.time())}_bilingual.srt"
+    lines=[]
+    for i,(st,en,t) in enumerate(a,1):
+        t2=b[i-1][2] if i-1<len(b) else ""; lines.append(f"{i}\n{fmt_srt_time(st)} --> {fmt_srt_time(en)}\n{t}\n{t2}")
+    out.write_text("\n\n".join(lines),encoding="utf-8"); return [str(out)]
+
+def op_draft_manifest(items,opts):
+    folder=OUT/f"draft_manifest_{int(time.time())}"; folder.mkdir(parents=True,exist_ok=True)
+    manifest={"note":"本地草稿清单，非剪映可导入草稿","clips":[{"path":x["path"],"segments":x.get("segments") or []} for x in items]}
+    (folder/"draft_manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8"); return [str(folder)]
+
+def do_op(payload):
+    opts = payload.get("options", {}); op = opts.get("op") or ""; items = payload.get("items", [])
+    if op == "image_to_video": return op_image_video(opts.get("image_path") or "", opts)
+    if op == "long_image": return op_long_image(opts.get("image_path") or "", opts)
+    if op == "text_video": return op_text_video(opts)
+    if op == "subtitle_convert": return op_subtitle_convert(opts)
+    if not items and opts.get("op") not in ("image_effect","image_convert","image_crop_ratio","image_text","text_merge_split","subtitle_convert","subtitle_shift","classify","image_grid_split","image_grid_join","bilingual"): raise ValueError("没有素材")
+    path = items[0]["path"] if items else ""
+    if op == "extract_audio": return op_extract_audio(path, opts)
+    if op == "extract_frames": return op_extract_frames(path, opts)
+    if op == "convert": return op_convert(path, opts)
+    if op == "scene_split": return op_scene_split(path, opts)
+    if op == "silence_split": return op_silence_split(path, opts)
+    if op == "fixed_slice": return op_fixed_slice(path, opts)
+    if op == "subtitle_burn": return op_subtitle_burn(path, opts)
+    if op == "subtitle_slice": return op_subtitle_slice(path, opts)
+    if op == "audio_normalize": return op_audio_normalize(path, opts)
+    if op == "chroma_overlay": return op_chroma_overlay(path, opts.get("image_path") or opts.get("srt_path") or "", opts)
+    if op == "image_effect": return op_image_effect(opts.get("image_path") or "", opts)
+    if op == "video_split_modes": return op_split_modes(path, opts, False)
+    if op == "audio_split_modes": return op_split_modes(path, opts, True)
+    if op == "classify": return op_classify(opts.get("image_path") or str(Path(path).parent), opts)
+    if op == "image_convert": return op_image_convert(opts.get("image_path") or "", opts)
+    if op == "image_crop_ratio": return op_image_crop_ratio(opts.get("image_path") or "", opts)
+    if op == "image_text": return op_image_text(opts.get("image_path") or "", opts)
+    if op == "subtitle_convert": return op_subtitle_convert(opts.get("srt_path") or "", opts)
+    if op == "live_slice": return op_live_slice(path, opts)
+    if op == "loop_synth": return op_loop_synth(path, opts)
+    if op == "audio_process": return op_audio_process(path, opts)
+    if op == "text_merge_split": return op_text_merge_split(opts)
+    if op == "add_audio": return op_add_audio(path, opts.get("image_path") or "", opts)
+    if op == "subtitle_shift": return op_subtitle_shift(opts.get("srt_path") or "", opts)
+    if op == "inventory": return op_inventory(items, opts)
+    if op == "subtitle_extract": return op_subtitle_extract(path, opts)
+    if op == "allocate": return op_allocate(opts.get("image_path") or str(Path(path).parent), opts)
+    if op == "image_grid_split": return op_image_grid_split(opts.get("image_path") or "", opts)
+    if op == "image_grid_join": return op_image_grid_join(opts)
+    if op == "video_crop_modes": return op_video_crop_modes(path, opts)
+    if op == "smart_ratio": return op_smart_ratio(path, opts)
+    if op == "frame_template": return op_frame_template(path, opts)
+    if op == "same_frame": return op_same_frame(path, opts)
+    if op == "split_screen": return op_split_screen(items, opts)
+    if op == "three_screen": return op_three_screen(items, opts)
+    if op == "storyboard": return op_storyboard(items, opts)
+    if op == "independent": return op_independent(items, opts)
+    if op == "multi_process": return op_multi_process(path, opts)
+    if op == "mv_make": return op_mv_make(items, opts)
+    if op == "overlay_blend": return op_overlay_blend(path, opts)
+    if op == "spoken_insert": return op_spoken_insert(path, opts)
+    if op == "video_correct": return op_video_correct(path, opts)
+    if op == "audio_mix": return op_audio_mix(items, opts)
+    if op == "audio_highlight": return op_audio_highlight(path, opts)
+    if op == "cycle_display": return op_cycle_display(path, opts)
+    if op == "quick_synth": return op_quick_synth(items, opts)
+    if op == "same_order": return op_same_order(items, opts)
+    if op == "single_mix": return op_single_mix(path, opts)
+    if op == "bilingual": return op_bilingual(opts)
+    if op == "draft_manifest": return op_draft_manifest(items, opts)
+    if op == "compress":
+        o = dict(opts); o["quality"] = "small"; return [str(export_segment(path, 0, probe(path)["duration"], o, OUT / f"{int(time.time())}_compress.mp4"))]
+    raise ValueError(f"未实现的操作：{op}")
+
+def do_export(payload):
+    opts = payload.get("options", {}); mode = opts.get("mode", "split"); items = prepare_items(payload.get("items", []), opts)
+    if not items and opts.get("op") not in ("image_effect","image_convert","image_crop_ratio","image_text","text_merge_split","subtitle_convert","subtitle_shift","classify","image_grid_split","image_grid_join","bilingual"): raise ValueError("没有素材")
+    stamp = int(time.time()); results = []
+    if mode == "batch_mix": return batch_mix(items, opts)
+    if mode == "grid":
+        return [str(export_grid(items, opts))]
+    seg_files = []
+    for idx, it in enumerate(items):
+        info = probe(it["path"]); segs = it.get("segments") or [[0, info["duration"]]]
+        for j, seg in enumerate(segs):
+            s, e = float(seg[0]), float(seg[1] or info["duration"])
+            out = OUT / f"{stamp}_{idx+1:02d}_{j+1:02d}_{Path(it['path']).stem[:24]}.mp4"
+            export_segment(it["path"], s, e, opts, out); seg_files.append(out)
+            if mode == "split": results.append(str(out))
+    if mode == "concat":
+        loop = max(1, int(opts.get("loop") or 1)); files = seg_files * loop
+        out = OUT / f"{stamp}_concat.mp4"; concat_files(files, out, opts); return [str(out)]
+    return results
+
+HTML = r"""<!doctype html><meta charset=utf-8><title>AI可视化批量剪辑</title>
+<style>
+*{box-sizing:border-box}body{font-family:"Microsoft YaHei",system-ui;background:#20242b;color:#e8edf5;margin:0;height:100vh;display:flex;flex-direction:column}
+.topbar{height:46px;background:#2b3038;border-bottom:1px solid #454c59;display:flex;align-items:center;gap:10px;padding:0 12px}
+.logo{font-weight:700;color:#fff}.topbar button,.side button,.panel button,.bottom button{background:#3a4250;color:#fff;border:1px solid #556071;border-radius:4px;padding:7px 10px;cursor:pointer}.primary{background:#1f7ae0!important;border-color:#1f7ae0!important}
+.main{flex:1;display:grid;grid-template-columns:190px 1fr 330px;min-height:0}
+.side{background:#252a32;border-right:1px solid #454c59;padding:10px;overflow:auto}.side h3,.panel h3{font-size:13px;color:#aeb8c8;margin:8px 0}.side button{display:block;width:100%;text-align:left;margin:5px 0}.side button.active{background:#1f7ae0}
+.center{display:flex;flex-direction:column;min-width:0}.importbar{padding:10px;background:#272c35;border-bottom:1px solid #454c59;display:flex;gap:8px}.importbar input{flex:1}
+input,select,textarea{background:#171b21;color:#eef3fb;border:1px solid #4a5364;border-radius:4px;padding:7px}
+.preview{flex:1;overflow:auto;padding:12px;background:#1d2128}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}.card{background:#2a303a;border:1px solid #465064;border-radius:6px;padding:9px}video{width:100%;height:210px;background:#000}.thumbs{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin:8px 0}.thumbs img{width:100%;height:40px;object-fit:cover;cursor:pointer}.chip{display:inline-block;background:#3c4657;padding:3px 7px;border-radius:999px;margin:2px}.small{color:#aeb8c8;font-size:12px}
+.panel{background:#252a32;border-left:1px solid #454c59;padding:10px;overflow:auto}.row{display:grid;grid-template-columns:92px 1fr;gap:7px;align-items:center;margin:7px 0}.row label{font-size:12px;color:#c6cfdd}
+.bottom{height:54px;background:#2b3038;border-top:1px solid #454c59;display:flex;align-items:center;gap:10px;padding:0 12px}#msg{color:#9fd0ff;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+<div class=topbar><div class=logo>AI可视化批量剪辑</div><button onclick=scan()>导入素材</button><button onclick=exp() class=primary>开始导出</button><button onclick=runop()>执行模块</button><span class=small>素材本地处理，不上传</span></div>
+<div class=main>
+<aside class=side><h3>剪辑模式</h3>
+<button onclick="setMode('split',this)">批量分割</button><button onclick="setMode('concat',this)">片段拼接</button><button onclick="setMode('batch_mix',this)">批量混剪</button><button onclick="setMode('grid',this)">多屏拼接</button>
+<h3>常用模块</h3><button onclick="setOp('extract_audio',this)">提取音频</button><button onclick="setOp('scene_split',this)">镜头拆分</button><button onclick="setOp('silence_split',this)">停顿分割</button><button onclick="setOp('subtitle_burn',this)">字幕烧录</button><button onclick="setOp('image_to_video',this)">图片转视频</button><button onclick="setOp('smart_ratio',this)">智能转比例</button><button onclick="setOp('storyboard',this)">分镜组合</button><button onclick="setOp('single_mix',this)">单独混剪</button>
+<h3>全部模块</h3><select id=op style=width:100%><option value=extract_audio>提取音频</option><option value=extract_frames>提取图片帧</option><option value=convert>格式转换</option><option value=scene_split>镜头拆分</option><option value=silence_split>语气停顿分割</option><option value=fixed_slice>固定时长切片</option><option value=subtitle_burn>SRT字幕烧录</option><option value=subtitle_slice>字幕卡点切片</option><option value=subtitle_convert>字幕格式互转</option><option value=audio_normalize>音频响度统一</option><option value=compress>素材压缩</option><option value=image_to_video>图片转视频</option><option value=long_image>长图转视频</option><option value=text_video>滚动文字视频</option><option value=chroma_overlay>绿幕抠像叠加</option><option value=image_effect>图片动态效果</option><option value=video_split_modes>视频多模式分割</option><option value=audio_split_modes>音频多模式分割</option><option value=classify>横竖屏分类</option><option value=image_convert>图片格式转换</option><option value=image_crop_ratio>图片转比例裁剪</option><option value=image_text>图片加文字</option><option value=live_slice>直播切片整理</option><option value=loop_synth>视频循环合成</option><option value=audio_process>音频处理响度</option><option value=text_merge_split>文本拆分</option><option value=add_audio>单素材加音频</option><option value=subtitle_shift>字幕时间插入偏移</option><option value=inventory>盘点合成</option><option value=subtitle_extract>本地字幕提取</option><option value=allocate>文件分类分配</option><option value=image_grid_split>图片宫格分割</option><option value=image_grid_join>图片宫格拼接</option><option value=video_crop_modes>视频裁剪</option><option value=smart_ratio>智能转比例</option><option value=frame_template>镜头拆帧模板</option><option value=same_frame>同帧卡点</option><option value=split_screen>多分屏</option><option value=three_screen>三屏拼接</option><option value=storyboard>分镜组合</option><option value=independent>独立剪辑</option><option value=multi_process>视频多功能处理</option><option value=mv_make>歌单MV制作</option><option value=overlay_blend>叠化融合</option><option value=spoken_insert>口播素材插入</option><option value=video_correct>视频画面校正</option><option value=audio_mix>音频混剪合成</option><option value=audio_highlight>取音频高潮</option><option value=cycle_display>素材循环展示</option><option value=quick_synth>快速合成</option><option value=same_order>同次序合成</option><option value=single_mix>视频单独混剪</option><option value=bilingual>双语字幕合并</option><option value=draft_manifest>草稿清单导出</option></select>
+</aside>
+<section class=center><div class=importbar><input id=folder placeholder="素材文件夹路径"><button onclick=scan() class=primary>批量导入</button></div><div class=small style=padding:8px 12px>点缩略图设起点，Shift+点设终点，再点“添加片段”。不添加片段时默认整段导出。</div><main class=preview><div id=list class=grid></div></main></section>
+<aside class=panel><h3>导出参数</h3>
+<div class=row><label>剪辑模式</label><select id=mode><option value=split>批量分割导出</option><option value=concat>片段拼接成片</option><option value=batch_mix>批量混剪</option><option value=grid>多屏拼接</option></select></div>
+<div class=row><label>时长抽取</label><select id=duration_mode><option value=manual>手动时长</option><option value=random>随机时长抽取</option><option value=percent>百分比抽取</option><option value=fixed>固定时长抽取</option></select></div>
+<div class=row><label>时长下限</label><input id=dur_min type=number value=1.5 step=.1></div><div class=row><label>时长上限</label><input id=dur_max type=number value=2 step=.1></div><div class=row><label>百分比</label><input id=percent type=number value=30></div>
+<div class=row><label>起点策略</label><select id=start_strategy><option value=random>随机起点</option><option value=zero>从0秒裁剪</option><option value=front>前部分随机</option></select></div>
+<div class=row><label>成片数</label><input id=output_count type=number value=3></div><div class=row><label>每条片段</label><input id=segments_per_output type=number value=3></div><div class=row><label>无序混剪</label><input id=unordered type=checkbox></div>
+<div class=row><label>画面比例</label><select id=ratio><option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option><option>original</option></select></div>
+<div class=row><label>填充方式</label><select id=fill><option value=crop>裁切填充</option><option value=pad>黑边填充</option><option value=blur>原视频虚化填充</option><option value=color>颜色填充</option></select></div>
+<div class=row><label>质量</label><select id=quality><option value=standard>标准质量</option><option value=high>高保真</option><option value=fast>最快编码</option><option value=small>体积优先</option></select></div>
+<div class=row><label>码率模式</label><select id=clarity_mode><option value=dynamic>动态码率</option><option value=fixed>固定码率</option></select></div><div class=row><label>CRF</label><input id=crf type=number value=23></div><div class=row><label>码率kb/s</label><input id=bitrate_kbps type=number value=4000></div>
+<div class=row><label>字幕文案</label><input id=subtitle placeholder="字幕文案"></div><div class=row><label>末帧停留</label><input id=freeze type=number value=0 step=.5></div><div class=row><label>淡入淡出</label><input id=fade type=number value=0 step=.1></div><div class=row><label>循环次数</label><input id=loop type=number value=1></div><div class=row><label>分屏列数</label><input id=grid_cols type=number value=0></div>
+<h3>模块参数</h3><div class=row><label>文件路径</label><input id=op_path placeholder="图片/SRT路径"></div><div class=row><label>输出格式</label><input id=op_format placeholder="mp4/vtt/ass"></div><div class=row><label>秒数</label><input id=op_seconds type=number value=5></div><div class=row><label>字幕留白</label><input id=op_pad type=number value=0.2 step=.1></div>
+</aside></div>
+<div class=bottom><button onclick=exp() class=primary>开始批量导出</button><button onclick=runop()>执行左侧模块</button><span id=msg></span></div>
+<script>
+let items=[]; const $=id=>document.getElementById(id);
+function setMode(v,b){$('mode').value=v;document.querySelectorAll('.side button').forEach(x=>x.classList.remove('active'));b.classList.add('active')}
+function setOp(v,b){$('op').value=v;document.querySelectorAll('.side button').forEach(x=>x.classList.remove('active'));b.classList.add('active')}
+async function scan(){let r=await fetch('/api/scan?folder='+encodeURIComponent($('folder').value));let j=await r.json(); if(j.error){$('msg').textContent=j.error;return} items=j.items.map(x=>({...x,segments:[],start:0,end:x.duration||0})); render();}
+function fmt(s){return (+s).toFixed(1)+'s'}
+function render(){$('list').innerHTML=items.map((x,i)=>`<section class=card><b>${x.name}</b><div class=small>${fmt(x.duration)} · ${x.width}x${x.height} · ${x.fps}fps</div><video controls src="/file?path=${encodeURIComponent(x.path)}"></video><div class=thumbs>${Array.from({length:16},(_,k)=>{let t=x.duration*k/15;return `<img title="${fmt(t)}" src="/thumb?path=${encodeURIComponent(x.path)}&t=${t}" onclick="pick(${i},${t},event)">`}).join('')}</div><div>起点 <input type=number step=.1 value=${x.start} onchange="items[${i}].start=+this.value"> 终点 <input type=number step=.1 value=${x.end} onchange="items[${i}].end=+this.value"> <button onclick="add(${i})">添加片段</button> <button onclick="items[${i}].segments=[];render()">清空</button></div><div>${x.segments.map(s=>`<span class=chip>${fmt(s[0])}-${fmt(s[1])}</span>`).join('')}</div></section>`).join('')}
+function pick(i,t,e){if(e.shiftKey)items[i].end=t;else items[i].start=t;render()}
+function add(i){items[i].segments.push([items[i].start,items[i].end]);render()}
+async function exp(){$('msg').textContent='导出中...';let payload={items:items.map(x=>({path:x.path,segments:x.segments})),options:{mode:$('mode').value,ratio:$('ratio').value,quality:$('quality').value,subtitle:$('subtitle').value,freeze:+$('freeze').value,fade:+$('fade').value,loop:+$('loop').value,duration_mode:$('duration_mode').value,dur_min:+$('dur_min').value,dur_max:+$('dur_max').value,percent:+$('percent').value,start_strategy:$('start_strategy').value,output_count:+$('output_count').value,segments_per_output:+$('segments_per_output').value,unordered:$('unordered').checked,fill:$('fill').value,blur:20,fill_color:'black',clarity_mode:$('clarity_mode').value,crf:+$('crf').value,bitrate_kbps:+$('bitrate_kbps').value,grid_cols:+$('grid_cols').value}};let r=await fetch('/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});let j=await r.json();$('msg').innerHTML=j.error?j.error:j.files.map(f=>`<a href="/file?path=${encodeURIComponent(f)}" download>${f.split('/').pop()}</a>`).join(' ')}
+async function runop(){$('msg').textContent='模块执行中...';let op=$('op').value;let payload={items:items.map(x=>({path:x.path,segments:x.segments})),options:{op:op,ratio:$('ratio').value,quality:$('quality').value,subtitle:$('subtitle').value,image_path:$('op_path').value,srt_path:$('op_path').value,format:$('op_format').value||'mp4',seconds:+$('op_seconds').value,pad:+$('op_pad').value,parts:4,percent:80,speed:1}};let r=await fetch('/api/op',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});let j=await r.json();$('msg').innerHTML=j.error?j.error:j.files.map(f=>`<a href="/file?path=${encodeURIComponent(f)}" download>${f.split('/').pop()}</a>`).join(' ')}
+</script>"""
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send_json(self, obj, code=200):
+        b = json.dumps(obj, ensure_ascii=False).encode(); self.send_response(code); self.send_header("Content-Type", "application/json; charset=utf-8"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def send_file(self, path, ctype="application/octet-stream"):
+        p = Path(path)
+        if not p.exists(): self.send_error(404); return
+        size = p.stat().st_size; start, end = 0, size - 1; rng = self.headers.get("Range")
+        if rng:
+            m = re.match(r"bytes=(\d+)-(\d*)", rng)
+            if m: start = int(m.group(1)); end = int(m.group(2) or end)
+        self.send_response(206 if rng else 200); self.send_header("Content-Type", ctype); self.send_header("Accept-Ranges", "bytes"); self.send_header("Content-Length", str(end-start+1))
+        if rng: self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with p.open("rb") as f:
+            f.seek(start); remain = end-start+1
+            while remain > 0:
+                chunk = f.read(min(1024*256, remain));
+                if not chunk: break
+                self.wfile.write(chunk); remain -= len(chunk)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
+        try:
+            if u.path == "/": b = HTML.encode(); self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            elif u.path == "/api/scan": self.send_json({"items": scan(q.get("folder", [""])[0])})
+            elif u.path == "/thumb": self.send_file(thumb(q["path"][0], float(q.get("t", [0])[0])), "image/jpeg")
+            elif u.path == "/file": self.send_file(q["path"][0], "video/mp4")
+            else: self.send_error(404)
+        except Exception as e: self.send_json({"error": str(e)}, 500)
+    def do_POST(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0); payload = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/api/export": self.send_json({"files": do_export(payload)})
+            elif self.path == "/api/op": self.send_json({"files": do_op(payload)})
+            else: self.send_error(404)
+        except Exception as e: self.send_json({"error": str(e)}, 500)
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    print(f"AI可视化批量剪辑：http://127.0.0.1:{port}")
+    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
