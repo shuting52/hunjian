@@ -1,4 +1,4 @@
-import os, sys, time, traceback, threading, zipfile, subprocess, shutil
+import os, sys, time, traceback, threading, zipfile, subprocess, shutil, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
 import json
@@ -700,6 +700,7 @@ _MIRROR_PREFIXES = ["https://ghfast.top/", "https://gh-proxy.com/"]
 
 def source_label(url):
     u = str(url)
+    if "gitee.com" in u: return "国内源"
     if "ghfast.top" in u: return "镜像1"
     if "gh-proxy.com" in u: return "镜像2"
     if "github.com" in u or "githubusercontent.com" in u: return "直连"
@@ -857,6 +858,149 @@ def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
                 time.sleep(min(2 * attempt, 5))
     raise IOError(f"下载失败（已试{len(ordered)}个源，已下 {done} 字节保留，下次点重试可续传）：{last_err}")
 
+def normalize_parts(parts):
+    """校验清单分片字段，返回 [{'url','size'}]；不合法的片丢弃。"""
+    out = []
+    for p in parts or []:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("url", "")).strip()
+        try:
+            size = int(p.get("size") or 0)
+        except Exception:
+            size = 0
+        if url and size > 0:
+            out.append({"url": url, "size": size})
+    return out
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for buf in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(buf)
+    return h.hexdigest()
+
+def download_parts(parts, dest, progress_cb=None, cancel_event=None,
+                   source_cb=None, sha256="", total_size=0, max_retries=6):
+    """Gitee 分片下载：逐片断点续传（dest.part1/.part2…），拼成完整包并校验。
+    进度按总大小报；source_cb 报「国内源 第N/M片」。
+    取消抛 InterruptedError（保留分片）；失败/校验不对抛 IOError（不产出 dest）。"""
+    parts = normalize_parts(parts)
+    if not parts:
+        raise IOError("清单没有可用的分片")
+    dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
+    total = int(total_size or 0) or sum(p["size"] for p in parts)
+    if sum(p["size"] for p in parts) != total:
+        raise IOError("分片大小之和与清单总大小不一致")
+    done_before = 0
+    for i, part in enumerate(parts, 1):
+        if source_cb:
+            source_cb(f"国内源 第{i}/{len(parts)}片", i > 1)
+        part_path = dest.with_suffix(dest.suffix + f".part{i}")
+        expected = part["size"]
+        if part_path.exists() and part_path.stat().st_size > expected:
+            part_path.unlink()  # 超长必是坏片，重下
+        attempt = 0; last_err = None
+        while not (part_path.exists() and part_path.stat().st_size == expected):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("已取消下载（已下分片保留，下次自动续传）")
+            done = part_path.stat().st_size if part_path.exists() else 0
+            headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
+            if done > 0:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(part["url"], headers=headers)
+            samples = []; last_emit = 0.0
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    status = getattr(resp, "status", 200)
+                    mode = "ab" if done > 0 and status == 206 else "wb"
+                    if mode == "wb":
+                        done = 0
+                    with open(part_path, mode) as f:
+                        while done < expected:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError("已取消下载（已下分片保留，下次自动续传）")
+                            buf = resp.read(min(65536, expected - done))
+                            if not buf:
+                                break
+                            f.write(buf); done += len(buf)
+                            now = time.time()
+                            samples.append((now, done))
+                            while samples and now - samples[0][0] > 5:
+                                samples.pop(0)
+                            span = now - samples[0][0] if samples else 0
+                            speed = (done - samples[0][1]) / span if span > 0.5 else 0
+                            if progress_cb and (now - last_emit >= 0.2 or done >= expected):
+                                last_emit = now
+                                progress_cb(done_before + done, total, speed)
+                if done != expected:
+                    raise IOError(f"第{i}片连接中断，已下 {done}/{expected} 字节，正在续传…")
+            except InterruptedError:
+                raise
+            except Exception as e:
+                last_err = e; attempt += 1
+                if getattr(e, "code", None) in (403, 404):
+                    raise IOError(f"国内源第{i}/{len(parts)}片下载失败：{last_err}")
+                if attempt > max_retries:
+                    raise IOError(f"国内源第{i}/{len(parts)}片下载失败：{last_err}")
+                time.sleep(min(2 * attempt, 5))
+        if progress_cb:
+            progress_cb(done_before + expected, total, 0)
+        done_before += expected
+    # 拼接 + sha256 校验：先拼到临时文件，校验通过才落到 dest
+    assembling = dest.with_suffix(dest.suffix + ".assembling")
+    h = hashlib.sha256(); written = 0
+    with open(assembling, "wb") as out:
+        for i in range(1, len(parts) + 1):
+            part_path = dest.with_suffix(dest.suffix + f".part{i}")
+            with open(part_path, "rb") as f:
+                for buf in iter(lambda: f.read(1024 * 1024), b""):
+                    out.write(buf); h.update(buf); written += len(buf)
+    if written != total:
+        assembling.unlink(missing_ok=True)
+        raise IOError(f"拼接大小不一致：{written}/{total} 字节，不安装")
+    if sha256 and h.hexdigest().lower() != str(sha256).strip().lower():
+        assembling.unlink(missing_ok=True)
+        raise IOError("安装包 sha256 校验不对，不安装")
+    assembling.replace(dest)
+    for i in range(1, len(parts) + 1):
+        dest.with_suffix(dest.suffix + f".part{i}").unlink(missing_ok=True)
+    return dest
+
+def download_update(url, dest, progress_cb=None, cancel_event=None, source_cb=None,
+                    parts=None, sha256="", total_size=0):
+    """更新包下载入口：有分片先走国内源分片，失败自动回退整包多源。"""
+    parts = normalize_parts(parts)
+    urls = expand_download_urls(url) if url else []
+    if parts:
+        try:
+            return download_parts(parts, dest, progress_cb=progress_cb,
+                                  cancel_event=cancel_event, source_cb=source_cb,
+                                  sha256=sha256, total_size=total_size)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            if not urls:
+                raise
+            if source_cb:
+                source_cb("整包源", True)
+            try:
+                result = stream_download(urls, dest, progress_cb=progress_cb,
+                                         cancel_event=cancel_event, source_cb=source_cb)
+            except InterruptedError:
+                raise
+            except Exception as e2:
+                raise IOError(f"国内源分片失败（{e}）；整包下载也失败：{e2}")
+    elif urls:
+        result = stream_download(urls, dest, progress_cb=progress_cb,
+                                 cancel_event=cancel_event, source_cb=source_cb)
+    else:
+        raise IOError("没有可用的下载地址")
+    if sha256 and _sha256_file(dest).lower() != str(sha256).strip().lower():
+        Path(dest).unlink(missing_ok=True)
+        raise IOError("安装包 sha256 校验不对，不安装")
+    return result
+
 def verify_exe(path):
     """校验 exe 安装包：PE 头 MZ 且大小>0，返回字节数；坏包抛异常。"""
     path = Path(path)
@@ -920,15 +1064,17 @@ class _DownloadWorker(QThread):
     done = Signal(str)
     failed = Signal(str)
     cancelled = Signal()
-    def __init__(self, url, dest):
+    def __init__(self, url, dest, parts=None, sha256="", total_size=0):
         super().__init__(); self.url, self.dest = url, dest
+        self.parts, self.sha256, self.total_size = parts, sha256, total_size
         self.cancel_event = threading.Event()
     def run(self):
         try:
-            stream_download(self.url, self.dest,
+            download_update(self.url, self.dest,
                             progress_cb=lambda d, tot, sp: self.progress.emit(d, tot, sp),
                             cancel_event=self.cancel_event,
-                            source_cb=lambda label, switched: self.source.emit(label, switched))
+                            source_cb=lambda label, switched: self.source.emit(label, switched),
+                            parts=self.parts, sha256=self.sha256, total_size=self.total_size)
             verify_package(self.dest)
             self.done.emit(str(self.dest))
         except InterruptedError:
@@ -938,10 +1084,12 @@ class _DownloadWorker(QThread):
 
 class UpdateDownloadDialog(QDialog):
     """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
-    def __init__(self, parent, url, version):
+    def __init__(self, parent, url, version, parts=None, sha256="", total_size=0):
         super().__init__(parent)
-        self.urls = expand_download_urls(url)
+        self.urls = expand_download_urls(url) if url else []
         self.url = self.urls[0] if self.urls else ""
+        self.parts = normalize_parts(parts)
+        self.sha256, self.total_size = sha256, total_size
         self.version = version
         self.source_label_now = ""
         self.setWindowTitle(f"下载新版本 v{version}"); self.resize(560, 300)
@@ -955,7 +1103,7 @@ class UpdateDownloadDialog(QDialog):
         self.retry_btn = QPushButton("重试"); self.retry_btn.setVisible(False); self.retry_btn.clicked.connect(self._start)
         self.web_btn = QPushButton("打开网页下载"); self.web_btn.setVisible(False)
         self.web_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
-        self.is_exe = self.url.rstrip("/").lower().endswith(".exe")
+        self.is_exe = self.url.rstrip("/").lower().endswith(".exe") or bool(self.parts)
         self.apply_btn = QPushButton("立即安装" if self.is_exe else "解压并更新"); self.apply_btn.setObjectName("loginBtn")
         self.apply_btn.setVisible(False); self.apply_btn.clicked.connect(self._apply)
         for b in [self.cancel_btn, self.retry_btn, self.web_btn, self.apply_btn]: row.addWidget(b)
@@ -963,14 +1111,15 @@ class UpdateDownloadDialog(QDialog):
         self.worker = None; self.zip_path = None
         QTimer.singleShot(100, self._start)
     def _dest(self):
-        name = self.url.rstrip("/").rsplit("/", 1)[-1] or f"update-v{self.version}.zip"
+        name = self.url.rstrip("/").rsplit("/", 1)[-1] or f"ai-batch-editor-v{self.version}-setup.exe"
         if not name.lower().endswith((".zip", ".exe")): name += ".zip"
         return BASE_DIR / "updates" / name
     def _start(self):
         self.retry_btn.setVisible(False); self.web_btn.setVisible(False); self.apply_btn.setVisible(False)
         self.cancel_btn.setVisible(True); self.cancel_btn.setEnabled(True)
         self.bar.setValue(0); self.info.setText(f"正在下载 v{self.version} 安装包…"); self.detail.setText("连接中…")
-        self.worker = _DownloadWorker(self.urls, self._dest())
+        self.worker = _DownloadWorker(self.urls, self._dest(), parts=self.parts,
+                                      sha256=self.sha256, total_size=self.total_size)
         self.worker.progress.connect(self._on_progress)
         self.worker.source.connect(self._on_source)
         self.worker.done.connect(self._on_done)
@@ -979,7 +1128,9 @@ class UpdateDownloadDialog(QDialog):
         self.worker.start()
     def _on_source(self, label, switched):
         self.source_label_now = label
-        if switched:
+        if label.startswith("国内源"):
+            self.info.setText(f"正在下载 v{self.version} 安装包（{label}）…")
+        elif switched:
             self.info.setText(f"已切换加速源（{label}），继续下载 v{self.version}…")
         else:
             self.info.setText(f"正在下载 v{self.version} 安装包（{label}）…")
@@ -1853,9 +2004,11 @@ class Main(QMainWindow):
         box.setDefaultButton(btn_now)
         box.exec()
         if box.clickedButton() is btn_now:
-            if r.get("download_urls") or r["download_url"]:
+            if r.get("download_urls") or r["download_url"] or r.get("parts"):
                 UpdateDownloadDialog(self, r.get("download_urls") or r["download_url"],
-                                     r["latest_version"]).exec()
+                                     r["latest_version"], parts=r.get("parts"),
+                                     sha256=r.get("sha256", ""),
+                                     total_size=r.get("total_size", 0)).exec()
             if r["force"]:
                 QApplication.quit()  # 强制更新：更新流程结束（含取消）后本版退出
         elif r["force"]:

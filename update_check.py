@@ -78,6 +78,27 @@ def evaluate(manifest, current=APP_VERSION):
     single = str(manifest.get("download_url", "")).strip()
     if single and single not in download_urls:
         download_urls.append(single)
+    # Gitee 分片源（国内直链，单附件上限 100MB 故切分）：优先于整包多源。
+    parts = []
+    for p in manifest.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("url", "")).strip()
+        try:
+            size = int(p.get("size") or 0)
+        except Exception:
+            size = 0
+        if url and size > 0:
+            parts.append({"url": url, "size": size})
+    sha256 = str(manifest.get("sha256", "")).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        sha256 = ""
+    try:
+        total_size = int(manifest.get("total_size") or 0)
+    except Exception:
+        total_size = 0
+    if total_size <= 0 and parts:
+        total_size = sum(p["size"] for p in parts)
     changelog = manifest.get("changelog") or []
     if isinstance(changelog, str):
         changelog = [changelog]
@@ -88,6 +109,9 @@ def evaluate(manifest, current=APP_VERSION):
         "latest_version": latest,
         "download_url": download_urls[0] if download_urls else "",
         "download_urls": download_urls,
+        "parts": parts,
+        "sha256": sha256,
+        "total_size": total_size,
         "changelog": [str(x) for x in changelog],
     }
 
