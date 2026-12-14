@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
-    QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame)
+    QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
+    QTableWidget, QTableWidgetItem, QListWidgetItem)
 
 CARDS = [
     ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
@@ -57,8 +58,26 @@ CARDS = [
     ("字幕生成校正", "自动生成字幕并修错字", "op", "caption_fix", "sub"),
     ("配置合成", "写一份配置自动合成视频", "op", "config_render", "mix"),
     ("主题成片", "输入主题自动生成短视频", "op", "topic_video", "light"),
+    ("时间轴编辑", "片段排序删段改起止导出", "dialog", "timeline", "pro"),
+    ("字幕编辑", "逐句改字改时间导出烧录", "dialog", "caption_editor", "pro"),
+    ("逐字稿剪辑", "勾选文字稿句子剪视频", "dialog", "transcript", "pro"),
+    ("浮空影片框", "羽化边缘画中画浮空框", "op", "motion_floating", "pro"),
+    ("透视环绕", "直式透视环绕运镜", "op", "motion_perspective", "pro"),
+    ("双面板背景", "主片加双直式面板背景", "op", "motion_dual_panel", "pro"),
+    ("人名条", "底部名字加副标题条", "op", "lower_third", "pro"),
+    ("关键帧运镜", "推近拉远左右移动", "op", "keyframe_motion", "pro"),
+    ("调色预设", "电影感日系港风等一键调色", "op", "color_preset", "pro"),
+    ("字幕样式", "大字描边逐字高亮等样式", "op", "subtitle_style", "pro"),
+    ("预设包套用", "调色字幕转场一键组合", "op", "preset_apply", "pro"),
+    ("AI指令合成", "JSON命令清单批量剪辑", "op", "ai_commands", "pro"),
+    ("剪口头禅", "自动剪嗯啊那个等填充词", "op", "filler_cut", "pro"),
+    ("自动配乐", "音乐混入人声自动闪避", "op", "auto_music", "pro"),
+    ("变速", "慢动作或快进音画同步", "op", "speed", "pro"),
+    ("画面防抖", "稳定手持晃动画面", "op", "stabilize", "pro"),
+    ("人声降噪", "去底噪人声更干净", "op", "audio_denoise", "pro"),
+    ("LUT调色", "套用.cube调色文件", "op", "lut_apply", "pro"),
 ]
-CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light")]
+CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
 
 # ---------------- 动漫卡通皮肤（v5.78） ----------------
 BASE_DIR = Path(__file__).resolve().parent
@@ -483,6 +502,16 @@ class ModuleDialog(QDialog):
         r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件：", r)
         self.image_path = QLineEdit(); ib = QPushButton("选择"); ib.clicked.connect(lambda: self._pick_file(self.image_path))
         r = QHBoxLayout(); r.addWidget(self.image_path); r.addWidget(ib); form.addRow("图片/音频文件：", r)
+        self.preset = QComboBox(); self.preset.setEditable(True)
+        _preset_opts = {"color_preset": [k for k in core.COLOR_PRESETS if not k.isascii()],
+                        "subtitle_style": list(core.SUBTITLE_STYLES),
+                        "preset_apply": [p["name"] for p in core.list_presets()],
+                        "keyframe_motion": ["推近", "拉远", "左移", "右移"],
+                        "speed": ["0.5", "0.75", "1.25", "1.5", "2"]}
+        self.preset.addItems(_preset_opts.get(value, []))
+        self.param = QLineEdit(); self.param.setPlaceholderText("参数（如倍速/运镜方式，可空）")
+        r = QHBoxLayout(); r.addWidget(self.preset); r.addWidget(self.param)
+        form.addRow("预设/样式：", r)
         self.save_dir = QLineEdit(); svb = QPushButton("选择目录"); svb.clicked.connect(lambda: self._pick_dir(self.save_dir))
         r = QHBoxLayout(); r.addWidget(self.save_dir); r.addWidget(svb); form.addRow("保存目录：", r)
         r = QHBoxLayout()
@@ -514,7 +543,8 @@ class ModuleDialog(QDialog):
         o.update({"dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "total_min": self.total_min.value(),
                   "total_max": self.total_max.value(), "ratio": self.ratio.currentText(), "quality": self.quality.currentData(),
                   "srt_path": self.srt_path.text().strip(), "image_path": self.image_path.text().strip(),
-                  "output_dir": self.save_dir.text().strip(), "output_count": self.gen_count.value()})
+                  "output_dir": self.save_dir.text().strip(), "output_count": self.gen_count.value(),
+                  "preset": self.preset.currentText().strip(), "param": self.param.text().strip()})
         if self.kind == "op": o["op"] = self.value
         if o.get("op") in ("storyboard_folders", "simple_synth", "quick_synth2"): o["image_path"] = self.mat_dir.text().strip()
         else: o["mode"] = self.value
@@ -1128,6 +1158,269 @@ class SettingsDialog(QDialog):
         self.win.apply_ui_mode(mode); self._sync_mode()
 
 
+# ---------------- 专业剪辑窗口（Editkin 同类功能，简体中文） ----------------
+class _FnWorker(QThread):
+    done = Signal(object); failed = Signal(str)
+    def __init__(self, fn):
+        super().__init__(); self.fn = fn
+    def run(self):
+        try: self.done.emit(self.fn())
+        except Exception as e: self.failed.emit(str(e))
+
+class TimelineDialog(QDialog):
+    """可编辑时间轴：片段排序/删段/改起止/文字/调色/变速，文字轨，工程保存/打开，导出成片。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("时间轴编辑"); self.resize(980, 680)
+        self.parent_main = parent; self.history = []
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("时间轴片段（双击单元格改数值；上移/下移排序；撤销可回退一步）"))
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["素材文件", "开始(秒)", "结束(秒)", "片段文字", "调色预设", "倍速", "音量"])
+        self.table.setColumnWidth(0, 340); self.table.setColumnWidth(3, 200)
+        lay.addWidget(self.table)
+        r = QHBoxLayout()
+        for label, fn in [("添加素材", self._add), ("删除选中", self._del), ("复制片段", self._dup),
+                          ("上移", lambda: self._move(-1)), ("下移", lambda: self._move(1)), ("撤销", self._undo)]:
+            b = QPushButton(label); b.clicked.connect(fn); r.addWidget(b)
+        r.addStretch(); lay.addLayout(r)
+        lay.addWidget(QLabel("文字轨（整条成片时间轴上的字幕条）"))
+        self.texts = QTableWidget(0, 4)
+        self.texts.setHorizontalHeaderLabels(["文字", "开始(秒)", "结束(秒)", "位置(top/center/bottom)"])
+        self.texts.setColumnWidth(0, 420); self.texts.setMaximumHeight(130)
+        lay.addWidget(self.texts)
+        r = QHBoxLayout()
+        b = QPushButton("加文字"); b.clicked.connect(lambda: self._add_text()); r.addWidget(b)
+        b = QPushButton("删文字"); b.clicked.connect(lambda: self.texts.removeRow(self.texts.currentRow())); r.addWidget(b)
+        r.addWidget(QLabel("画面比例")); self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); r.addWidget(self.ratio)
+        r.addWidget(QLabel("转场")); self.trans = QComboBox()
+        for lab, val in [("无", "none"), ("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]:
+            self.trans.addItem(lab, val)
+        r.addWidget(self.trans); r.addStretch(); lay.addLayout(r)
+        r = QHBoxLayout()
+        for label, fn in [("保存工程", self._save_project), ("打开工程", self._open_project),
+                          ("导出EditGraph", self._export_graph)]:
+            b = QPushButton(label); b.clicked.connect(fn); r.addWidget(b)
+        self.export_btn = QPushButton("导出成片"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn)
+        b = QPushButton("打开输出文件夹"); b.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(core.OUT)))); r.addWidget(b)
+        lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(120); lay.addWidget(self.logw)
+        for it in getattr(parent, "items", []) or []:
+            self._add_clip(it["path"])
+    def _snapshot(self):
+        self.history.append(json.dumps(self._timeline(), ensure_ascii=False))
+        if len(self.history) > 30: self.history.pop(0)
+    def _undo(self):
+        if not self.history: self.logw.append("没有可撤销的步骤"); return
+        self._load(json.loads(self.history.pop()))
+    def _add_clip(self, path, start=0.0, end=None, text="", color="", speed=1.0, volume=1.0):
+        if end is None:
+            try: end = core.probe(path)["duration"]
+            except Exception: end = 5.0
+        row = self.table.rowCount(); self.table.insertRow(row)
+        for col, val in enumerate([path, f"{start:.2f}", f"{end:.2f}", text, color, str(speed), str(volume)]):
+            self.table.setItem(row, col, QTableWidgetItem(str(val)))
+    def _add(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "添加素材", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if files:
+            self._snapshot()
+            for f in files: self._add_clip(f)
+    def _del(self):
+        row = self.table.currentRow()
+        if row >= 0: self._snapshot(); self.table.removeRow(row)
+    def _dup(self):
+        row = self.table.currentRow()
+        if row < 0: return
+        self._snapshot()
+        vals = [self.table.item(row, c).text() if self.table.item(row, c) else "" for c in range(7)]
+        self._add_clip(vals[0], float(vals[1] or 0), float(vals[2] or 5), vals[3], vals[4],
+                       float(vals[5] or 1), float(vals[6] or 1))
+    def _move(self, delta):
+        row = self.table.currentRow(); target = row + delta
+        if row < 0 or not (0 <= target < self.table.rowCount()): return
+        self._snapshot()
+        vals = [[self.table.item(r, c).text() if self.table.item(r, c) else "" for c in range(7)]
+                for r in (row, target)]
+        for r, vs in zip((target, row), vals):
+            for c, v in enumerate(vs): self.table.setItem(r, c, QTableWidgetItem(v))
+        self.table.setCurrentCell(target, 0)
+    def _add_text(self, text="新文字", start=0.0, end=3.0, pos="bottom"):
+        row = self.texts.rowCount(); self.texts.insertRow(row)
+        for col, val in enumerate([text, f"{start:.2f}", f"{end:.2f}", pos]):
+            self.texts.setItem(row, col, QTableWidgetItem(str(val)))
+    def _timeline(self):
+        clips = []
+        for r in range(self.table.rowCount()):
+            g = lambda c: self.table.item(r, c).text().strip() if self.table.item(r, c) else ""
+            if not g(0): continue
+            clips.append({"file": g(0), "start": float(g(1) or 0), "end": float(g(2) or 0),
+                          "text": g(3), "color": g(4), "speed": float(g(5) or 1), "volume": float(g(6) or 1)})
+        texts = []
+        for r in range(self.texts.rowCount()):
+            g = lambda c: self.texts.item(r, c).text().strip() if self.texts.item(r, c) else ""
+            if g(0):
+                texts.append({"text": g(0), "start": float(g(1) or 0), "end": float(g(2) or 3), "pos": g(3) or "bottom"})
+        return {"clips": clips, "texts": texts,
+                "opts": {"ratio": self.ratio.currentText(), "transition": self.trans.currentData()}}
+    def _load(self, tl):
+        self.table.setRowCount(0); self.texts.setRowCount(0)
+        for c in tl.get("clips") or []:
+            self._add_clip(c.get("file", ""), float(c.get("start") or 0), float(c.get("end") or 5),
+                           c.get("text", ""), c.get("color", ""), float(c.get("speed") or 1), float(c.get("volume", 1)))
+        for t in tl.get("texts") or []:
+            self._add_text(t.get("text", ""), float(t.get("start") or 0), float(t.get("end") or 3), t.get("pos", "bottom"))
+        o = tl.get("opts") or {}
+        if o.get("ratio"): self.ratio.setCurrentText(o["ratio"])
+    def _run_op(self, op, extra=None):
+        try: tl = self._timeline()
+        except Exception as e: self.logw.append(f"时间轴有误：{e}"); return
+        if not tl["clips"]: self.logw.append("先添加素材片段"); return
+        o = self.parent_main.options(); o.update({"op": op, "timeline": tl, "ratio": self.ratio.currentText(),
+                                                  "transition": self.trans.currentData()})
+        o.update(extra or {})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [], "options": o}, self.windowTitle())
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+    def _export(self): self._run_op("timeline_render")
+    def _export_graph(self): self._run_op("project_export")
+    def _save_project(self):
+        f, _ = QFileDialog.getSaveFileName(self, "保存工程", "", "混剪工程 (*.hunjian.json *.json)")
+        if f: self._run_op("project_save", {"project_path": f, "project_name": Path(f).stem})
+    def _open_project(self):
+        f, _ = QFileDialog.getOpenFileName(self, "打开工程", "", "混剪工程 (*.hunjian.json *.json)")
+        if not f: return
+        try:
+            data = json.loads(Path(f).read_text(encoding="utf-8-sig"))
+            self._snapshot(); self._load(data); self.logw.append(f"工程已打开：{Path(f).name}")
+        except Exception as e:
+            self.logw.append(f"打开工程失败：{e}")
+
+class CaptionEditorDialog(QDialog):
+    """字幕编辑：转写后逐句改字/改时间，导出 SRT 或按样式烧录。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("字幕编辑"); self.resize(900, 640)
+        self.parent_main = parent
+        lay = QVBoxLayout(self)
+        r = QHBoxLayout(); self.video = QLineEdit(); self.video.setPlaceholderText("选择要加字幕的视频")
+        b = QPushButton("选择视频"); b.clicked.connect(self._pick); r.addWidget(self.video); r.addWidget(b)
+        self.asr_btn = QPushButton("语音转写"); self.asr_btn.clicked.connect(self._transcribe); r.addWidget(self.asr_btn)
+        b = QPushButton("导入SRT"); b.clicked.connect(self._import_srt); r.addWidget(b)
+        lay.addLayout(r)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["开始(秒)", "结束(秒)", "字幕文字（双击修改）"])
+        self.table.setColumnWidth(2, 560); lay.addWidget(self.table)
+        r = QHBoxLayout()
+        b = QPushButton("加一条"); b.clicked.connect(lambda: self._add_row(0, 2, "新字幕")); r.addWidget(b)
+        b = QPushButton("删选中"); b.clicked.connect(lambda: self.table.removeRow(self.table.currentRow())); r.addWidget(b)
+        r.addWidget(QLabel("字幕样式")); self.style = QComboBox(); self.style.addItems(list(core.SUBTITLE_STYLES)); r.addWidget(self.style)
+        self.burn = QCheckBox("同时烧录成片"); self.burn.setChecked(True); r.addWidget(self.burn)
+        self.export_btn = QPushButton("导出字幕"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn); r.addStretch(); lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(100); lay.addWidget(self.logw)
+    def _pick(self):
+        f, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if f: self.video.setText(f)
+    def _add_row(self, s, e, t):
+        row = self.table.rowCount(); self.table.insertRow(row)
+        for col, val in enumerate([f"{s:.2f}", f"{e:.2f}", t]):
+            self.table.setItem(row, col, QTableWidgetItem(str(val)))
+    def _fill(self, cues):
+        self.table.setRowCount(0)
+        for s, e, t in cues: self._add_row(s, e, t)
+        self.logw.append(f"共 {len(cues)} 条字幕，可逐句修改")
+    def _transcribe(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        self.asr_btn.setEnabled(False); self.logw.append("正在语音转写…")
+        self._w = _FnWorker(lambda: core.get_transcript(self.video.text().strip(), {}))
+        self._w.done.connect(lambda cues: (self._fill(cues), self.asr_btn.setEnabled(True)))
+        self._w.failed.connect(lambda e: (self.logw.append(f"转写失败：{e}"), self.asr_btn.setEnabled(True)))
+        self._w.start()
+    def _import_srt(self):
+        f, _ = QFileDialog.getOpenFileName(self, "导入字幕", "", "字幕 (*.srt *.vtt)")
+        if f:
+            try: self._fill(core.parse_subtitles(f))
+            except Exception as e: self.logw.append(f"导入失败：{e}")
+    def _cues(self):
+        cues = []
+        for r in range(self.table.rowCount()):
+            g = lambda c: self.table.item(r, c).text().strip() if self.table.item(r, c) else ""
+            if g(2): cues.append([float(g(0) or 0), float(g(1) or 0), g(2)])
+        return cues
+    def _export(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        o = self.parent_main.options()
+        o.update({"op": "caption_edit", "cues": self._cues(), "preset": self.style.currentText(),
+                  "burn": self.burn.isChecked()})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [{"path": self.video.text().strip()}], "options": o}, "字幕编辑")
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"导出完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+
+class TranscriptDialog(QDialog):
+    """逐字稿剪辑：转写成文字稿，勾选要保留的句子剪成一条。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("逐字稿剪辑"); self.resize(860, 640)
+        self.parent_main = parent; self.cues = []
+        lay = QVBoxLayout(self)
+        r = QHBoxLayout(); self.video = QLineEdit(); self.video.setPlaceholderText("选择口播视频")
+        b = QPushButton("选择视频"); b.clicked.connect(self._pick); r.addWidget(self.video); r.addWidget(b)
+        self.asr_btn = QPushButton("生成逐字稿"); self.asr_btn.clicked.connect(self._transcribe); r.addWidget(self.asr_btn)
+        lay.addLayout(r)
+        r = QHBoxLayout(); self.kw = QLineEdit(); self.kw.setPlaceholderText("关键词筛选（只勾选含关键词的句子）")
+        r.addWidget(self.kw)
+        b = QPushButton("按关键词勾选"); b.clicked.connect(self._kw_check); r.addWidget(b)
+        b = QPushButton("全选"); b.clicked.connect(lambda: self._check_all(True)); r.addWidget(b)
+        b = QPushButton("全不选"); b.clicked.connect(lambda: self._check_all(False)); r.addWidget(b)
+        lay.addLayout(r)
+        self.listw = QListWidget(); lay.addWidget(self.listw)
+        r = QHBoxLayout(); self.burn = QCheckBox("烧录字幕"); self.burn.setChecked(True); r.addWidget(self.burn)
+        self.export_btn = QPushButton("剪出选中句子"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn); r.addStretch(); lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(90); lay.addWidget(self.logw)
+    def _pick(self):
+        f, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if f: self.video.setText(f)
+    def _transcribe(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        self.asr_btn.setEnabled(False); self.logw.append("正在生成逐字稿…")
+        self._w = _FnWorker(lambda: core.get_transcript(self.video.text().strip(), {}))
+        self._w.done.connect(self._fill)
+        self._w.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.asr_btn.setEnabled(True)))
+        self._w.start()
+    def _fill(self, cues):
+        self.asr_btn.setEnabled(True); self.cues = cues; self.listw.clear()
+        for s, e, t in cues:
+            item = QListWidgetItem(f"[{s:.1f}-{e:.1f}秒] {t}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked)
+            self.listw.addItem(item)
+        self.logw.append(f"逐字稿共 {len(cues)} 句，取消勾选不要的句子")
+    def _check_all(self, on):
+        for i in range(self.listw.count()):
+            self.listw.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+    def _kw_check(self):
+        kw = self.kw.text().strip()
+        for i, (s, e, t) in enumerate(self.cues):
+            self.listw.item(i).setCheckState(Qt.Checked if kw and kw in t else Qt.Unchecked)
+    def _export(self):
+        chosen = [list(self.cues[i]) for i in range(self.listw.count())
+                  if self.listw.item(i).checkState() == Qt.Checked]
+        if not chosen: self.logw.append("先勾选要保留的句子"); return
+        o = self.parent_main.options()
+        o.update({"op": "transcript_clip", "cues": chosen, "auto_subtitle": self.burn.isChecked()})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [{"path": self.video.text().strip()}], "options": o}, "逐字稿剪辑")
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"导出完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1366,6 +1659,9 @@ class Main(QMainWindow):
         mix_cards = {"简易混剪": {}, "无序混剪与合成": {"front_n": 0}, "有序混剪与合成": {"tm_all": True, "front_n": 99}}
         if name == "替换插入混剪":
             ReplaceInsertDialog(self).exec(); return
+        if kind == "dialog":
+            {"timeline": TimelineDialog, "caption_editor": CaptionEditorDialog,
+             "transcript": TranscriptDialog}[value](self).exec(); return
         if name in mix_cards:
             SimpleMixDialog(self, title=name, preset=mix_cards[name]).exec(); return
         ModuleDialog(self, name, kind, value).exec()
