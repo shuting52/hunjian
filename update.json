@@ -1,12 +1,12 @@
 {
-  "latest_version": "5.80",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.80/ai-batch-editor-v5.80-setup.exe",
+  "latest_version": "5.81",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.81/ai-batch-editor-v5.81-setup.exe",
   "changelog": [
-    "安装方式改为 exe 安装向导，不再是 zip",
-    "新手村教学引导、简单/完整模式切换",
-    "剪辑阶段清单进度（听素材/组装/合成/质检）",
-    "卡密验证改 Cloudflare，老卡自动走备用服"
+    "Editkin 功能并入：时间轴编辑、字幕编辑、逐字稿剪辑",
+    "Motion 预设：浮空影片框、透视环绕、双面板、人名条、关键帧运镜",
+    "12 个调色预设+LUT、8 个字幕样式、预设包一键套用",
+    "剪口头禅、自动配乐、变速、防抖、人声降噪"
   ],
   "force_update": false,
-  "min_supported_version": "5.79"
+  "min_supported_version": "5.80"
 }
