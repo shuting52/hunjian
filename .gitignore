@@ -16,3 +16,6 @@ server_config.json
 .env
 *.pem
 *.key
+card-admin/
+license-server/
+.github/workflows/admin-exe.yml
