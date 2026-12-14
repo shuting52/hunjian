@@ -1,55 +1,52 @@
-# AI批量混剪 · 手机端（mobile）
+# AI批量混剪 · 手机端（mobile）v0.2.0
 
-安卓 + iOS 一套代码（Flutter），手机上直接混剪出片。包名 `com.hunjian.hunjian_mobile`，应用名「AI批量混剪」，当前版本 0.1.0。
+安卓 + iOS 一套代码（Flutter），手机上直接混剪出片。包名 `com.hunjian.hunjian_mobile`，应用名「AI批量混剪」，液态玻璃皮肤（与桌面/boli 同语言），图标与桌面版同款。
 
-## 功能
+## 卡密系统（与桌面版同一套）
 
-- 导入多条素材视频，显示时长/分辨率
-- 设置：成品时长范围、每段时长、生成条数、价格/卖点（补句用）
-- 核心组装移植桌面端 core2 逻辑：整句入池、价格句只进尾区、结尾促单动作句、条内去重、钩子完整句、段间呼吸间隙、切点落静音防残字
-- 自己的简体字幕 + 贴纸烧录，1080x1920 竖屏 30fps 导出到相册
-- 卡密校验复用桌面端 license-server（输入卡密绑设备，一卡一机）
-- 更新检测读仓库根目录 `mobile_update.json`（三路地址兜底，查不到静默跳过）
+- 服务端 `https://license.chengshuting.eu.cc`（Cloudflare），六档：**1小时 / 1天 / 1个月 / 1季度 / 1年 / 永久**，每张卡对应一个档位，桌面买的卡手机也能用（一卡一机）。
+- 启动先验卡；输入框打码 `***` + 小眼睛切换；设备码 = Android ID / iOS identifierForVendor 哈希（拿不到用持久化 UUID）。
+- 激活后显示档位与剩余（永久有效 / 剩 X 天 / 剩 X 分钟），临期（≤3天）弹续费警告窗；错误卡密弹警告窗写清原因（无效/禁用/到期/已绑其他设备/断网）；有「设备解绑」入口（扣1小时、每月10次，服务端规则）。
+- 老卡过渡：主服判无效时自动试旧腾讯云服。代码只含验卡逻辑，**不含后台密码**，发卡仍用桌面卡密后台。
+
+## 功能清单
+
+- **简易混剪**：多素材整句入池组装（桌面 core2 逻辑移植）、价格/卖点补句、条数/时长设置、字幕+贴纸烧录
+- **替换插入**：主视频中段替换为副视频（前两条素材）
+- **静音剪除**：自动去掉长静音段
+- **字幕生成烧录**：卖点文案烧录（混剪内含 whisper 转写字幕）
+- **长视频切片**：按 60 秒切多条
+- **主题成片**：多素材拼接 + 主题标题字幕
+- **转场选择**：淡入淡出/溶解/擦除/滑动/圆形展开等 9 种 xfade
+- **滤镜选择**：鲜艳/清新/暖阳/冷调/复古/黑白/胶片/锐化/柔光
+- **导出规格**：9:16 / 16:9 / 1:1 / 3:4，1080p 30fps
+- 素材多选导入、进度显示、成片自动存相册「混剪成品」
+- 更新检测读仓库 `mobile_update.json`（三路兜底，查不到静默）
 
 ## 架构
 
 | 文件 | 作用 |
 |---|---|
-| `lib/main.dart` | 界面：导入/设置/进度/导出/卡密/更新弹窗 |
-| `lib/core_logic.dart` | 桌面 core2 逻辑移植：词表、整句判定、价格/促单/钩子分类、去重、角度组装、字幕分块 |
-| `lib/pipeline.dart` | ffprobe 探测、抽 16kHz 音频、静音图、whisper 转写拆句、切点落静音、逐段渲染、拼接导出 |
-| `lib/services.dart` | 卡密（license-server 接口）+ 更新检测 |
+| `lib/main.dart` | 液态玻璃界面：卡密登录/素材/设置/工具/进度/成品 |
+| `lib/services.dart` | 卡密（CF 六档）+ 更新检测 |
+| `lib/tools.dart` | 工具功能 ffmpeg 实现：替换插入/静音/字幕/切片/主题/转场/滤镜/规格 |
+| `lib/pipeline.dart` | 探测/静音图/whisper 转写/逐段渲染/拼接 |
+| `lib/core_logic.dart` | 桌面 core2 组装逻辑移植 |
 
-依赖：`ffmpeg_kit_flutter_new`（FFmpegKit 现行维护 fork，Full GPL）、`whisper_ggml`（whisper.cpp 端侧转写）、file_picker、gal、path_provider、shared_preferences、device_info_plus、crypto、http、url_launcher。
+依赖：`ffmpeg_kit_flutter_new`（Full GPL）、`whisper_ggml`、file_picker、gal、path_provider、shared_preferences、device_info_plus、crypto、http、url_launcher。
 
-## 本地开发
+## 本地打包（Android Studio）
 
-```bash
-# 需要 Flutter 3.41+（本工程按 3.50.3 生成）、JDK 17、Android SDK（platform 35/36）
-flutter pub get
-flutter analyze
-flutter build apk --debug      # 安卓调试包
-flutter build apk --release    # 安卓正式包（需配签名）
-flutter run                    # 连真机调试
-```
+1. 装 Flutter SDK + Android Studio，打开 `mobile/` 目录
+2. 等右下角 Pub get 完成（或终端 `flutter pub get`）
+3. 连手机（开 USB 调试）点绿色 ▶ Run 直接装到手机；或菜单 Build → Flutter → Build APK 出安装包（`build/app/outputs/flutter-apk/app-release.apk`）
+4. 命令行等价：`flutter analyze` / `flutter build apk --release`（正式分发需配签名，debug 包可直接装）
 
-- 转写 tiny 模型约 75MB，首次使用时下载，不进仓库；下载/转写失败自动降级为静音切句组装，界面会明说降级，不假装有转写。
-- 安卓最低 API 24（whisper_ggml 要求），iOS 最低 15.6。
+- 转写 tiny 模型约 75MB，首次混剪下载，不进仓库；失败自动降级静音切句并明说。
+- 安卓最低 API 24，iOS 最低 15.6；iOS 编译需 Mac + Xcode + Apple 开发者账号。
 
-## iOS 还差什么
+## 合规与限制
 
-- iOS 工程代码已生成（`ios/`），但编译必须用 **Mac + Xcode**（或云构建服务），Linux/Windows 出不了 iOS 包。
-- 真机安装/上架需要 **Apple 开发者账号**（99 美元/年）；免费账号只能自签 7 天。
-- 首次在 Mac 上跑：`cd ios && pod install`（或 Swift Package Manager），Xcode 里选开发团队签名后 Archive。
-
-## 合规说明
-
-- `ffmpeg_kit_flutter_new` 是 Full GPL 变体：内部自用无碍；对外分发 APK/IPA 需遵守 GPL（提供源码等），本仓库源码即对应分发。
-- 卡密/更新接口走现有 license-server 与仓库清单，密钥不进仓库。
-
-## 已知限制（0.1 首版）
-
-- **未真机验证**：本机直连 TCP 被权限拦截，`flutter pub get`/Gradle 拉依赖被挡，APK 未能在此环境编译出包；代码未经 `flutter analyze` 全量验证（仅语法级检查），首次编译可能有小错要修。
-- 手机性能弱于电脑：长素材转写+渲染耗时明显，机身发热、耗电高；建议素材先裁短、条数别一次开太多。
-- tiny 模型中文转写准确率有限，整句判定可能误判；降级静音切句时无文案理解，价格/钩子分类靠静音段近似。
-- 二创处理（贴纸/字幕）为基础版，无桌面端的变速/推近/画中画全套。
+- `ffmpeg_kit_flutter_new` 是 Full GPL：对外分发 APK 需遵守 GPL。
+- **未编译验证**：本环境无 Flutter/Dart，未跑 `flutter analyze`、未出 APK；代码做过语法自查，首次编译可能有小错要修。真机效果（玻璃皮肤、转场、卡密弹窗）待实测。
+- 手机性能弱于电脑：长素材转写+渲染慢、发热；tiny 模型中文准确率有限。
