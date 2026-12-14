@@ -802,9 +802,20 @@ def gen_price_cta_texts(opts, pool_main, audience):
     notes = []
     if price:
         ptxt = price if PRICE_NUM_RE.search(price) else f"{price}元"
-        _cn = {"0": "零", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五",
-               "6": "六", "7": "七", "8": "八", "9": "九", ".": "点"}
-        ptxt = "".join(_cn.get(ch, ch) for ch in ptxt)
+        def _num_cn(m):
+            x = m.group(0); _d = "零一二三四五六七八九"
+            if "." in x:
+                a, b = x.split(".", 1)
+                return _num_cn_str(a) + "点" + "".join(_d[int(c)] for c in b)
+            return _num_cn_str(x)
+        def _num_cn_str(a):
+            _d = "零一二三四五六七八九"
+            if len(a) == 2:
+                return ("十" if a[0] == "1" else _d[int(a[0])] + "十") + ("" if a[1] == "0" else _d[int(a[1])])
+            if len(a) == 3:
+                return _d[int(a[0])] + "百" + ("" if a[1:] == "00" else _num_cn_str(a[1:].lstrip("0") or "0"))
+            return "".join(_d[int(c)] for c in a)
+        ptxt = re.sub(r"\d+(?:\.\d+)?", _num_cn, ptxt)
         price_text = f"今天下单，到手价只要{ptxt}，点开链接就能拍。"
     else:
         price_text = "今天这个价格真的很划算，点开链接看看就知道了。"
@@ -815,10 +826,13 @@ def gen_price_cta_texts(opts, pool_main, audience):
         cta_text = "需要的朋友点开链接，带回家试试就知道了。"
     return price_text, cta_text, notes
 
-def gen_hook_text(opts, audience):
-    if audience:
-        return f"{audience}注意了，这个问题你是不是也遇到过？"
-    return "先别划走，这个问题你是不是也遇到过？"
+def gen_hook_text(opts, audience, variant=0):
+    a = audience or "朋友"
+    vs = [f"{a}注意了，这个问题你是不是也遇到过？",
+          f"先别划走，{a}是不是也为这个发愁？",
+          f"{a}听好了，选之前先看这几点。",
+          f"为什么{a}都在看这个？原因很简单。"]
+    return vs[variant % len(vs)]
 
 def gen_selling_texts(opts, pool_main):
     """时长补救的卖点复述句（换说法=文本增量）。优先用户填的卖点词。"""
@@ -1629,7 +1643,7 @@ def batch_mix2(items, opts):
             notes = list(info["notes"])
             # ---- 补救链 ----
             if "missing_hook" in notes:
-                hu = make_tts_unit(gen_hook_text(opts, audience), pool_main, rng, opts, f"hook{n}")
+                hu = make_tts_unit(gen_hook_text(opts, audience, n), pool_main, rng, opts, f"hook{n}")
                 if hu is not None:
                     seq = [hu] + seq; notes.append("补救：TTS生成钩子句")
                 elif seq:
