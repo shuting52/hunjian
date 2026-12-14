@@ -88,6 +88,7 @@
 ├── license_core.py     # 卡密校验（软件侧）
 ├── cloud_config.json   # 验证服务器地址
 ├── run.bat / start.bat # 启动脚本
+├── mobile/             # 手机端 Flutter 工程（安卓/iOS，见 mobile/README.md）
 ├── versions/           # 全部历史迭代版源码归档 v2–v5.75（只含源码）
 ├── license-server/     # 卡密验证服务源码
 └── card-admin/         # 卡密后台各版源码
