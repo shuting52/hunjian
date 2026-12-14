@@ -695,63 +695,167 @@ class UpdateWorker(QThread):
 
 
 # ---------------- 软件内更新下载（不跳网页） ----------------
-def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=262144, max_retries=12):
-    """流式下载到 dest，断点续传+自动重试（GitHub 大包在国内常断流）。
-    已下的 .part 保留，失败后带 Range 续传；progress_cb(done, total, speed)。
-    取消抛 InterruptedError（保留 .part 下次续传）；重试耗尽抛 IOError。"""
+# 多源加速：镜像1 ghfast / 镜像2 gh-proxy / GitHub 直连，测速选最快，慢了自动切源续传
+_MIRROR_PREFIXES = ["https://ghfast.top/", "https://gh-proxy.com/"]
+
+def source_label(url):
+    u = str(url)
+    if "ghfast.top" in u: return "镜像1"
+    if "gh-proxy.com" in u: return "镜像2"
+    if "github.com" in u or "githubusercontent.com" in u: return "直连"
+    return "加速源"
+
+def expand_download_urls(urls):
+    """把单个/多个下载地址展开成多源列表：识别出 GitHub 原始地址后补齐镜像+直连。
+    已给的顺序优先，去重；非 GitHub 地址原样返回。"""
+    if isinstance(urls, str):
+        urls = [urls]
+    urls = [str(u).strip() for u in (urls or []) if str(u).strip()]
+    canonical = ""
+    for u in urls:
+        i = u.find("https://github.com/")
+        if i >= 0:
+            canonical = u[i:]; break
+    out = list(urls)
+    if canonical:
+        for cand in [p + canonical for p in _MIRROR_PREFIXES] + [canonical]:
+            if cand not in out:
+                out.append(cand)
+    seen = set(); dedup = []
+    for u in out:
+        if u not in seen:
+            seen.add(u); dedup.append(u)
+    return dedup
+
+def _probe_source(url, timeout=5, probe_bytes=65536):
+    """Range 请求前 64KB 计时，返回速度 B/s；失败返回 None。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"hunjian/{APP_VERSION} updater",
+        "Range": f"bytes=0-{probe_bytes - 1}"})
+    t0 = time.time(); got = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            while got < probe_bytes:
+                buf = resp.read(min(16384, probe_bytes - got))
+                if not buf:
+                    break
+                got += len(buf)
+    except Exception:
+        return None
+    dt = max(time.time() - t0, 0.001)
+    return got / dt if got else None
+
+def rank_sources(urls, probe_timeout=5):
+    """并行测速后按速度降序排源；测速失败的排最后（保持原顺序兜底）。"""
+    if len(urls) <= 1:
+        return list(urls)
+    speeds = {}
+    def _run(u):
+        speeds[u] = _probe_source(u, timeout=probe_timeout)
+    threads = [threading.Thread(target=_run, args=(u,), daemon=True) for u in urls]
+    for th in threads: th.start()
+    for th in threads: th.join(probe_timeout + 2)
+    return sorted(urls, key=lambda u: (speeds.get(u) is None, -(speeds.get(u) or 0)))
+
+class _SlowSource(Exception):
+    pass
+
+def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
+                    max_retries=12, source_cb=None, slow_bps=0.3 * 1024 * 1024,
+                    slow_seconds=20, probe=True):
+    """多源流式下载到 dest：测速选最快源，断点续传，慢/断自动切源。
+    url 可为单个地址或地址列表（update.json 的 download_urls）。
+    progress_cb(done, total, speed)；source_cb(label, switched) 报当前源/切换。
+    取消抛 InterruptedError（保留 .part）；全部源耗尽抛 IOError。"""
+    urls = expand_download_urls(url)
+    if not urls:
+        raise IOError("没有可用的下载地址")
     dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     done = tmp.stat().st_size if tmp.exists() else 0
-    total = 0; start = time.time(); last_emit = 0.0; attempt = 0; last_err = None
-    while attempt <= max_retries:
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
-        headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
-        if done > 0:
-            headers["Range"] = f"bytes={done}-"
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                status = getattr(resp, "status", 200)
-                if done > 0 and status == 200:
-                    done = 0  # 服务器不支持续传，从头来
-                cr = resp.headers.get("Content-Range") or ""
-                if "/" in cr:
-                    try: total = int(cr.rsplit("/", 1)[1])
-                    except Exception: pass
-                if not total:
-                    cl = int(resp.headers.get("Content-Length") or 0)
-                    total = done + cl if status == 206 else cl
-                mode = "ab" if done > 0 and status == 206 else "wb"
-                if mode == "wb":
-                    done = 0
-                with open(tmp, mode) as f:
-                    while True:
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
-                        buf = resp.read(chunk)
-                        if not buf:
-                            break
-                        f.write(buf); done += len(buf)
-                        now = time.time()
-                        if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
-                            last_emit = now
-                            progress_cb(done, total, done / max(now - start, 0.001))
-            if total and done < total:
-                raise IOError(f"连接中断，已下 {done}/{total} 字节，正在续传…")
-            tmp.replace(dest)
-            return dest
-        except InterruptedError:
-            raise
-        except Exception as e:
-            last_err = e; attempt += 1
-            done = tmp.stat().st_size if tmp.exists() else 0
-            if attempt > max_retries:
-                break
-            if progress_cb:
-                progress_cb(done, total, 0)
-            time.sleep(min(2 * attempt, 10))
-    raise IOError(f"下载失败（已自动重试{max_retries}次，已下 {done} 字节保留，下次点重试可续传）：{last_err}")
+    total = 0; last_err = None
+    ordered = rank_sources(urls) if probe else list(urls)
+    per_source_retries = max(1, max_retries // max(len(ordered), 1)) if len(ordered) > 1 else max_retries
+    for si, src in enumerate(ordered):
+        if source_cb:
+            source_cb(source_label(src), si > 0)
+        attempt = 0
+        while attempt <= per_source_retries:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+            headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
+            if done > 0:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(src, headers=headers)
+            samples = []  # (time, done) 滚动测速
+            slow_since = None; last_emit = 0.0
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    status = getattr(resp, "status", 200)
+                    if done > 0 and status == 200:
+                        done = 0  # 服务器不支持续传，从头来
+                    cr = resp.headers.get("Content-Range") or ""
+                    src_total = 0
+                    if "/" in cr:
+                        try: src_total = int(cr.rsplit("/", 1)[1])
+                        except Exception: pass
+                    if not src_total:
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        src_total = done + cl if status == 206 else cl
+                    if total and src_total and src_total != total:
+                        raise IOError(f"{source_label(src)}文件大小不一致，已跳过该源")
+                    total = src_total or total
+                    mode = "ab" if done > 0 and status == 206 else "wb"
+                    if mode == "wb":
+                        done = 0
+                    with open(tmp, mode) as f:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+                            buf = resp.read(chunk)
+                            if not buf:
+                                break
+                            f.write(buf); done += len(buf)
+                            now = time.time()
+                            samples.append((now, done))
+                            while samples and now - samples[0][0] > 5:
+                                samples.pop(0)
+                            span = now - samples[0][0] if samples else 0
+                            speed = (done - samples[0][1]) / span if span > 0.5 else 0
+                            if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
+                                last_emit = now
+                                progress_cb(done, total, speed)
+                            # 慢速切源：滚动速度持续低于阈值 slow_seconds，且还有别的源
+                            if si < len(ordered) - 1 and span > 2:
+                                if speed < slow_bps:
+                                    if slow_since is None:
+                                        slow_since = now
+                                    elif now - slow_since >= slow_seconds:
+                                        raise _SlowSource(
+                                            f"{source_label(src)}速度过慢（{speed/1048576:.2f} MB/s），切换加速源")
+                                else:
+                                    slow_since = None
+                if total and done < total:
+                    raise IOError(f"连接中断，已下 {done}/{total} 字节，正在续传…")
+                if total and done != total:
+                    raise IOError(f"下载大小不一致：{done}/{total} 字节")
+                tmp.replace(dest)
+                return dest
+            except InterruptedError:
+                raise
+            except _SlowSource as e:
+                last_err = e
+                done = tmp.stat().st_size if tmp.exists() else 0
+                break  # 直接切下一个源续传
+            except Exception as e:
+                last_err = e; attempt += 1
+                done = tmp.stat().st_size if tmp.exists() else 0
+                if attempt > per_source_retries:
+                    break
+                if progress_cb:
+                    progress_cb(done, total, 0)
+                time.sleep(min(2 * attempt, 5))
+    raise IOError(f"下载失败（已试{len(ordered)}个源，已下 {done} 字节保留，下次点重试可续传）：{last_err}")
 
 def verify_exe(path):
     """校验 exe 安装包：PE 头 MZ 且大小>0，返回字节数；坏包抛异常。"""
@@ -812,6 +916,7 @@ def write_update_script(new_dir, app_dir):
 
 class _DownloadWorker(QThread):
     progress = Signal(int, int, float)
+    source = Signal(str, bool)
     done = Signal(str)
     failed = Signal(str)
     cancelled = Signal()
@@ -822,7 +927,8 @@ class _DownloadWorker(QThread):
         try:
             stream_download(self.url, self.dest,
                             progress_cb=lambda d, tot, sp: self.progress.emit(d, tot, sp),
-                            cancel_event=self.cancel_event)
+                            cancel_event=self.cancel_event,
+                            source_cb=lambda label, switched: self.source.emit(label, switched))
             verify_package(self.dest)
             self.done.emit(str(self.dest))
         except InterruptedError:
@@ -834,7 +940,10 @@ class UpdateDownloadDialog(QDialog):
     """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
     def __init__(self, parent, url, version):
         super().__init__(parent)
-        self.url, self.version = url, version
+        self.urls = expand_download_urls(url)
+        self.url = self.urls[0] if self.urls else ""
+        self.version = version
+        self.source_label_now = ""
         self.setWindowTitle(f"下载新版本 v{version}"); self.resize(560, 300)
         self.setWindowIcon(app_icon())
         lay = QVBoxLayout(self)
@@ -861,20 +970,28 @@ class UpdateDownloadDialog(QDialog):
         self.retry_btn.setVisible(False); self.web_btn.setVisible(False); self.apply_btn.setVisible(False)
         self.cancel_btn.setVisible(True); self.cancel_btn.setEnabled(True)
         self.bar.setValue(0); self.info.setText(f"正在下载 v{self.version} 安装包…"); self.detail.setText("连接中…")
-        self.worker = _DownloadWorker(self.url, self._dest())
+        self.worker = _DownloadWorker(self.urls, self._dest())
         self.worker.progress.connect(self._on_progress)
+        self.worker.source.connect(self._on_source)
         self.worker.done.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
         self.worker.cancelled.connect(self._on_cancelled)
         self.worker.start()
+    def _on_source(self, label, switched):
+        self.source_label_now = label
+        if switched:
+            self.info.setText(f"已切换加速源（{label}），继续下载 v{self.version}…")
+        else:
+            self.info.setText(f"正在下载 v{self.version} 安装包（{label}）…")
     def _on_progress(self, done, total, speed):
         mb = 1024 * 1024
+        src = f"　源：{self.source_label_now}" if self.source_label_now else ""
         if total:
             self.bar.setRange(0, 100); self.bar.setValue(int(done * 100 / total))
-            self.detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB　速度 {speed/mb:.1f} MB/s")
+            self.detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB　速度 {speed/mb:.1f} MB/s{src}")
         else:
             self.bar.setRange(0, 0)
-            self.detail.setText(f"已下载 {done/mb:.1f} MB　速度 {speed/mb:.1f} MB/s")
+            self.detail.setText(f"已下载 {done/mb:.1f} MB　速度 {speed/mb:.1f} MB/s{src}")
     def _on_done(self, path):
         self.zip_path = Path(path)
         self.bar.setRange(0, 100); self.bar.setValue(100)
@@ -1736,8 +1853,9 @@ class Main(QMainWindow):
         box.setDefaultButton(btn_now)
         box.exec()
         if box.clickedButton() is btn_now:
-            if r["download_url"]:
-                UpdateDownloadDialog(self, r["download_url"], r["latest_version"]).exec()
+            if r.get("download_urls") or r["download_url"]:
+                UpdateDownloadDialog(self, r.get("download_urls") or r["download_url"],
+                                     r["latest_version"]).exec()
             if r["force"]:
                 QApplication.quit()  # 强制更新：更新流程结束（含取消）后本版退出
         elif r["force"]:

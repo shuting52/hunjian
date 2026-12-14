@@ -71,6 +71,13 @@ def evaluate(manifest, current=APP_VERSION):
     min_supported = str(manifest.get("min_supported_version", "")).strip()
     force = bool(manifest.get("force_update")) or (
         bool(min_supported) and compare_version(current, min_supported) < 0)
+    download_urls = manifest.get("download_urls") or []
+    if isinstance(download_urls, str):
+        download_urls = [download_urls]
+    download_urls = [str(u).strip() for u in download_urls if str(u).strip()]
+    single = str(manifest.get("download_url", "")).strip()
+    if single and single not in download_urls:
+        download_urls.append(single)
     changelog = manifest.get("changelog") or []
     if isinstance(changelog, str):
         changelog = [changelog]
@@ -79,7 +86,8 @@ def evaluate(manifest, current=APP_VERSION):
         "force": bool(force and has_update),
         "current_version": current,
         "latest_version": latest,
-        "download_url": str(manifest.get("download_url", "")).strip(),
+        "download_url": download_urls[0] if download_urls else "",
+        "download_urls": download_urls,
         "changelog": [str(x) for x in changelog],
     }
 
