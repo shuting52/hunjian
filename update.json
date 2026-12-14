@@ -1,12 +1,10 @@
 {
-  "latest_version": "5.78",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.78/ai-batch-editor-v5.78-windows-desktop.zip",
+  "latest_version": "5.79",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.79/ai-batch-editor-v5.79-windows-desktop.zip",
   "changelog": [
-    "界面升级：动漫卡通皮肤动态呈现，新软件图标",
-    "立即更新改软件内下载：进度条下载、自动解压覆盖重启，不再跳网页",
-    "新增功能：静音剪除/字幕选段/长视频切片/无损快剪/字幕生成校正/配置合成/主题成片",
-    "修复替换插入副视频传不下去、生成数量被忽略等问题"
+    "卡密到期时间与剩余天数在主界面显示",
+    "卡密系统服务端与后台升级（禁用/续期/删除/强制解绑）"
   ],
   "force_update": false,
-  "min_supported_version": "5.77"
+  "min_supported_version": "5.78"
 }
