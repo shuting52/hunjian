@@ -1,10 +1,10 @@
 {
-  "latest_version": "5.84",
-  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.84/ai-batch-editor-v5.84-setup.exe",
+  "latest_version": "5.85",
+  "download_url": "https://github.com/shuting52/hunjian/releases/download/v5.85/ai-batch-editor-v5.85-setup.exe",
   "changelog": [
-    "专业剪辑入口前置：简单模式直接看到时间轴/字幕/逐字稿编辑",
-    "剪口头禅、自动配乐进简单模式"
+    "Editkin 全部功能补齐：93张功能卡",
+    "安装默认不装C盘，装完自动清旧残留"
   ],
   "force_update": false,
-  "min_supported_version": "5.83"
+  "min_supported_version": "5.84"
 }
