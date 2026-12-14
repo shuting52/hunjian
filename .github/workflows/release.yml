@@ -8,11 +8,11 @@ on:
       version:
         description: "新版本号，如 5.80"
         required: true
-        default: "5.80"
+        default: "5.81"
       prev_version:
         description: "上一版版本号（取其完整包做底包），如 5.79"
         required: true
-        default: "5.79"
+        default: "5.80"
   push:
     branches: [main]
     paths: [".github/workflows/release.yml"]
@@ -23,8 +23,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '5.80' }}
-      PREV: ${{ inputs.prev_version || '5.79' }}
+      VERSION: ${{ inputs.version || '5.81' }}
+      PREV: ${{ inputs.prev_version || '5.80' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -68,9 +68,9 @@ jobs:
               "latest_version": version,
               "download_url": f"https://github.com/shuting52/hunjian/releases/download/v{version}/ai-batch-editor-v{version}-setup.exe",
               "changelog": [
-                  "安装方式改为 exe 安装向导：欢迎页、协议、选位置，一路下一步",
-                  "新增新手教学引导：首次打开分关卡带你走一遍",
-                  "简单/完整模式切换、设定弹窗、剪辑阶段进度面板",
+                  "Editkin 功能并入：时间轴编辑、字幕编辑、逐字稿剪辑",
+                  "Motion 预设、12 调色+LUT、8 字幕样式、预设包",
+                  "剪口头禅、自动配乐、变速、防抖、人声降噪",
               ],
               "force_update": False,
               "min_supported_version": prev,
@@ -80,6 +80,9 @@ jobs:
           (root / "assets").mkdir(exist_ok=True)
           shutil.copyfile("assets/app_icon.png", root / "assets/app_icon.png")
           shutil.copyfile("assets/app_icon.ico", root / "assets/app_icon.ico")
+          (root / "presets").mkdir(exist_ok=True)
+          for pf in pathlib.Path("presets").glob("*.json"):
+              shutil.copyfile(pf, root / "presets" / pf.name)
           (root / "update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           assert f'APP_VERSION = "{version}"' in (root / "version.py").read_text(encoding="utf-8"), "version.py 版本号与发版版本不一致"
           # 用户数据不进安装包
@@ -97,7 +100,7 @@ jobs:
       - name: Create or update release
         run: |
           set -euo pipefail
-          NOTES="安装方式改为 exe 安装向导（欢迎页→协议→选安装位置，默认装到用户目录，不用管理员权限，覆盖升级保留卡密和素材）；新增新手教学引导，首次打开分关卡带你走一遍。"
+          NOTES="Editkin 功能并入（原生实现、简体中文）：时间轴/字幕/逐字稿编辑窗口、Motion 预设、调色与字幕样式预设、预设包、AI 指令清单、剪口头禅/自动配乐/变速/防抖/降噪。"
           ASSET="/tmp/pkg/ai-batch-editor-v${VERSION}-setup.exe"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$ASSET" --clobber
