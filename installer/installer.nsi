@@ -86,6 +86,64 @@ Function LaunchApp
   ExecShell "open" "$INSTDIR\run.bat" "" SW_SHOWNORMAL
 FunctionEnd
 
+; 安装/卸载前自动结束正在运行的混剪进程：只杀安装目录下启动的
+; python/pythonw（可执行文件在 $INSTDIR 内，或命令行含 $INSTDIR 且跑 gui.py/app.py），
+; 不误杀其他 python。旧版开着时文件被占用，是 D 盘覆盖装报
+; 「无法打开要写入的文件」的主因，装前先关掉它。
+!macro KillAppFunc UN
+Function ${UN}KillRunningApp
+  DetailPrint "正在关闭运行中的 ${APP_NAME}（如有）…"
+  GetTempFileName $0
+  FileOpen $1 $0 w
+  FileWrite $1 "$$dir = '$INSTDIR'$\r$\n"
+  FileWrite $1 "$$procs = Get-CimInstance Win32_Process | Where-Object { ($$_.Name -eq 'python.exe' -or $$_.Name -eq 'pythonw.exe') -and (($$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir)) -or ($$_.CommandLine -and $$_.CommandLine.Contains($$dir) -and $$_.CommandLine -match 'gui\.py|app\.py')) }$\r$\n"
+  FileWrite $1 "foreach ($$p in $$procs) { Stop-Process -Id $$p.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n"
+  FileWrite $1 "Start-Sleep -Milliseconds 800$\r$\n"
+  FileClose $1
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$0"'
+  Pop $2
+  Delete $0
+  Sleep 500
+FunctionEnd
+!macroend
+!insertmacro KillAppFunc ""
+!insertmacro KillAppFunc "un."
+
+; 写入前清目标目录只读属性（旧文件带只读时覆盖写会失败）
+Function ClearReadOnly
+  IfFileExists "$INSTDIR\*.*" 0 done_ro
+    DetailPrint "正在清除旧文件只读属性…"
+    nsExec::ExecToLog 'attrib -R "$INSTDIR\*.*" /S /D'
+    Pop $2
+  done_ro:
+FunctionEnd
+
+; 写入前先验目录可写、关键旧文件未被占用；不行就明确弹窗说明并停在写入前，
+; 不装到一半才 Abort 留半成品。
+Function CheckWritable
+  CreateDirectory "$INSTDIR"
+  ClearErrors
+  FileOpen $0 "$INSTDIR\.hunjian_write_test" w
+  IfErrors not_writable
+  FileWrite $0 "ok"
+  FileClose $0
+  Delete "$INSTDIR\.hunjian_write_test"
+  ; 已有旧版时试开 README.md 追加写，占用/只读未清掉会在这里暴露
+  IfFileExists "$INSTDIR\README.md" 0 writable_ok
+    ClearErrors
+    FileOpen $0 "$INSTDIR\README.md" a
+    IfErrors file_locked
+    FileClose $0
+  writable_ok:
+    Return
+  not_writable:
+    MessageBox MB_OK|MB_ICONSTOP "安装目录不可写：$\r$\n$INSTDIR$\r$\n$\r$\n可能原因：该盘/文件夹权限受限，或被杀毒软件拦截。$\r$\n请点「上一步」换一个安装目录（建议 D 盘根目录下的新文件夹），或右键安装程序选「以管理员身份运行」后重试。"
+    Abort
+  file_locked:
+    MessageBox MB_OK|MB_ICONSTOP "旧版文件仍被占用，无法覆盖写入：$\r$\n$INSTDIR\README.md$\r$\n$\r$\n已尝试自动关闭运行中的 ${APP_NAME}，但文件仍被锁。$\r$\n请手动关闭 ${APP_NAME}（含托盘/后台进程）后重新运行安装程序，或换一个安装目录。"
+    Abort
+FunctionEnd
+
 ; 清除旧版本残留垃圾。保留：license.txt、license_state.json、outputs 成片、
 ; imports 素材、presets 自定义预设、ui_state.json、tutorial_done.json。
 Function CleanResiduals
@@ -133,6 +191,10 @@ Function CleanResiduals
 FunctionEnd
 
 Section "主程序" SecMain
+  ; 先关旧版进程、清只读、验可写，再开始写文件（避免中途 Abort）
+  Call KillRunningApp
+  Call ClearReadOnly
+  Call CheckWritable
   SetOutPath "$INSTDIR"
   ; 装入便携包全部文件；用户数据不进包也不覆盖（覆盖升级保留卡密/输出/缓存）
   File /r /x license.txt /x license_state.json /x outputs /x cache /x imports /x tmp /x core2_logs /x updates "${SRC_DIR}\*.*"
@@ -180,6 +242,8 @@ Section "主程序" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; 先结束运行中的混剪进程，避免文件占用删不干净
+  Call un.KillRunningApp
   ; 删程序文件+残留垃圾；用户数据保留：license.txt、license_state.json、
   ; outputs、imports、presets 自定义预设
   RMDir /r "$INSTDIR\python"
