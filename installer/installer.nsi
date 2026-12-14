@@ -68,16 +68,13 @@ Function .onInit
   ; InstallDirRegKey 已把旧安装目录读进 $INSTDIR，先存下来（迁移卡密用）
   StrCpy $OldDir $INSTDIR
   ; 默认不装 C 盘：依次检测 D/E/F 盘，第一个存在的作为默认目录
-  ${DriveExists} "D:\" $0
-  StrCmp $0 "1" 0 +3
+  IfFileExists "D:\*.*" 0 +3
     StrCpy $INSTDIR "D:\${APP_NAME}"
     Goto done
-  ${DriveExists} "E:\" $0
-  StrCmp $0 "1" 0 +3
+  IfFileExists "E:\*.*" 0 +3
     StrCpy $INSTDIR "E:\${APP_NAME}"
     Goto done
-  ${DriveExists} "F:\" $0
-  StrCmp $0 "1" 0 +3
+  IfFileExists "F:\*.*" 0 +3
     StrCpy $INSTDIR "F:\${APP_NAME}"
     Goto done
   ; 没有其他盘才回落 C 盘用户目录（目录页文案已提示）
