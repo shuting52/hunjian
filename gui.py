@@ -1,4 +1,19 @@
-import os, sys, time, traceback, threading, zipfile, subprocess, shutil, hashlib
+import os, sys, traceback as _tb
+# 崩溃日志：pythonw 无控制台，启动/导入期异常默认静默闪退。
+# 必须在其他 import 之前装好钩子，导入错误也能写 crash.log 并弹窗。
+def _crash_log(exc_type, exc, tb):
+    try:
+        _dir = os.path.dirname(os.path.abspath(__file__))
+        _text = "".join(_tb.format_exception(exc_type, exc, tb))
+        with open(os.path.join(_dir, "crash.log"), "a", encoding="utf-8") as _f:
+            _f.write("\n==== " + __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " ====\n" + _text)
+        if sys.platform.startswith("win"):
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, "软件启动出错，错误已写入程序目录 crash.log。\n\n" + _text[-800:], "AI批量混剪 出错", 0x10)
+    except Exception:
+        pass
+sys.excepthook = _crash_log
+import time, threading, zipfile, subprocess, shutil, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
 import json
@@ -243,7 +258,7 @@ class GlassWidget(QWidget):
         paint_glass_bg(self, painter)
         super().paintEvent(event)
 
-class GlassDialog(GlassDialog):
+class GlassDialog(QDialog):
     """所有弹窗基类：自绘浅色背景，避免 QSS 背景不绘制露黑底。"""
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1086,7 +1101,7 @@ def write_update_script(new_dir, app_dir):
         "echo 正在更新，请勿关闭此窗口...",
         ":wait",
         f'tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
-        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json /R:3 /W:1 >nul',
+        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json timeline_autosave.json ui_state.json tutorial_done.json /R:3 /W:1 >nul',
         "echo 更新完成，正在重启...",
         f'start "" /D "{app_dir}" run.bat',
         'del "%~f0"',
