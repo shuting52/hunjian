@@ -102,7 +102,7 @@ CARDS = [
     ("有序分镜组合", "按前后逻辑合成视频", "op", "storyboard_folders", "mix"),
     ("简易混剪", "多视频抽取混剪合成", "mode", "batch_mix", "mix"),
     ("无序混剪与合成", "随机合成素材", "mode", "batch_mix", "mix"),
-    ("独立剪辑", "子目录独立混剪合成", "op", "storyboard_folders", "mix"),
+    ("独立剪辑", "子目录独立混剪合成", "op", "independent", "mix"),
     ("并列双屏", "视频左右拼接", "op", "leftright_screen", "grid"),
     ("口播素材剪辑", "口播与场景素材剪辑", "op", "spoken_edit", "sub"),
     ("字幕卡点混剪", "一句话一个镜头", "op", "subtitle_mix", "sub"),
@@ -1270,10 +1270,9 @@ class MixWorker(QThread):
     def __init__(self, folder, opts, count, threads, title="简易混剪"):
         super().__init__(); self.folder, self.opts, self.count, self.threads, self.title = folder, opts, count, threads, title; self.stop_flag = False
     def run(self):
-        core.clear_stop()
+        core.clear_stop(); done_n = [0]
         try:
             items = core.scan(self.folder, recursive=self.opts.get("recursive", True))
-            done_n = [0]
             def _prog(_p):
                 done_n[0] += 1
                 self.line.emit(f"{time.strftime('%H时%M分%S秒')} [{self.title}] 导出第：{done_n[0]}个视频成功")
@@ -1513,7 +1512,7 @@ class ReplaceInsertDialog(GlassDialog):
         o = self.win.options(); o.update({"op": "replace_insert", "ri_mode": ["overlay", "insert", "both"][self.mode.currentIndex()], "sub_start": self.sub_start.value(), "sub_len": self.sub_len.value(), "sub_gap": self.sub_gap.value(), "main_start": self.main_start.value(), "main_len": self.main_len.value(), "opacity": self.opacity.value(), "sub_effect": ["zoom", "move"][self.sub_effect.currentIndex()], "image_path": subs[0], "sub_paths": subs, "output_count": self.count.value()})
         if self.out_dir.text(): o["output_dir"] = self.out_dir.text()
         items = [{"path": m["path"]} for m in mains]
-        self.worker = Worker("op", items, o); self.worker.done.connect(self._done); self.worker.failed.connect(lambda e: (self._log(f"失败：{e}"), self.start_btn.setEnabled(True))); self.worker.start()
+        self.worker = Worker("op", {"items": items, "options": o}, "替换插入混剪"); self.worker.done.connect(self._done); self.worker.failed.connect(lambda e: (self._log(f"失败：{e}"), self.start_btn.setEnabled(True))); self.worker.start()
     def _done(self, files):
         self._log(f"导出成功，共 {len(files)} 个文件"); self.start_btn.setEnabled(True)
 

@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.106c"
+CORE_VERSION = "5.107c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
@@ -1224,18 +1224,29 @@ def _ff_escape_path(path):
 
 _STICKER_TEXT = {"hook": "注意看", "evidence": "实测", "price": "划算", "cta": "别错过", "pain": "痛点"}
 
+_FILLER_RE = re.compile(r"^(嗯+|啊+|呃+|哦+|那个|就是说|然后呢)[，。、 ]*")
 def _subtitle_chunks(text, seg_dur):
-    """自己的字幕：与口播一致的整句文本，按字数比例分2-3块轮显（简体原样）。"""
+    """字幕分块（video-use）：先按标点/子句切，不切断词组；字幕文本去句首填充词；
+    时长按字数比例分配。"""
     t = _clean(_norm(text)).strip("，。、：:；;。！？!?")
+    t = _FILLER_RE.sub("", t)
     if len(t) < 4:
         return []
-    n = max(1, math.ceil(len(t) / 14))  # 旧版最多3块，长句每块20+字溢出画面
-    per = (len(t) + n - 1) // n
-    chunks = []
-    for i in range(n):
-        part = t[i*per:(i+1)*per].strip("，。、：:；;")
-        if part:
-            chunks.append((part, seg_dur * i / n, seg_dur * (i + 1) / n))
+    parts = [x.strip("，。、：:；;") for x in re.split(r"[，。、；;：:]", t) if x.strip()]
+    merged = []
+    for part in parts:
+        if merged and len(merged[-1]) + len(part) <= 14:
+            merged[-1] += part
+        elif len(part) <= 16:
+            merged.append(part)
+        else:
+            n = math.ceil(len(part) / 14); per = (len(part) + n - 1) // n
+            merged += [part[i*per:(i+1)*per] for i in range(n)]
+    total = sum(len(x) for x in merged) or 1
+    chunks = []; acc = 0.0
+    for part in merged:
+        d = seg_dur * len(part) / total
+        chunks.append((part, acc, acc + d)); acc += d
     return chunks
 
 def _sfx_wav(kind="pop"):
@@ -1364,7 +1375,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
                            f"fontsize={max(24, int(w*0.052))}:fontcolor=0xFFE45C:borderw=3:bordercolor=black@0.85:"
                            f"box=1:boxcolor=black@0.45:boxborderw=8:"
                            f"x=(w-text_w)/2:y={int(h*0.72)}:"
-                           f"enable='between(t\\,{cs:.2f}\\,{ce:.2f})'")
+                           f"enable='between(t\\,{cs*speed:.2f}\\,{ce*speed:.2f})'")
             if speed != 1.0:
                 vf += f",setpts=PTS/{speed}"
             vf += f",fps=30,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration={gap + 0.3:.2f},trim=end={seg_dur:.3f},setpts=PTS-STARTPTS"
@@ -1372,7 +1383,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
             af = f"aresample=48000{ln}"
             if speed != 1.0:
                 af += f",atempo={speed}"
-            af += (f",afade=t=in:d=0.02,afade=t=out:st={max(0.0, eff - 0.03):.3f}:d=0.03"
+            af += (f",afade=t=in:d=0.03,afade=t=out:st={max(0.0, eff - 0.03):.3f}:d=0.03"
                    f",apad=whole_dur={seg_dur:.3f},atrim=end={seg_dur:.3f},asetpts=PTS-STARTPTS")
             seg = segdir / f"seg_{k:03d}.mkv"  # mkv+PCM段：AAC priming会让切点逐段漂移
             venc = ["-c:v", "libx264", "-profile:v", "high", "-preset", preset, "-crf", crf]

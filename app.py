@@ -16,8 +16,11 @@ def _uniq(prefix, suffix=""):
     return f"{prefix}_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}{suffix}"
 def _esc(p): return p.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
-RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (1080, 1080), "4:5": (864, 1080)}
-QUALITY = {"high": ("18", "medium"), "standard": ("23", "veryfast"), "fast": ("28", "veryfast"), "small": ("30", "medium")}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+def _is_image(path):
+    return Path(str(path)).suffix.lower() in IMAGE_EXTS
+RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (1080, 1080), "4:5": (864, 1080), "4:3": (1080, 810), "3:4": (810, 1080)}
+QUALITY = {"high": ("18", "medium"), "standard": ("23", "veryfast"), "fast": ("28", "veryfast"), "small": ("30", "medium"), "medium": ("23", "veryfast")}
 
 _NW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _SI = None
@@ -285,15 +288,17 @@ def export_segment(path, start, end, opts, out):
         vf += _extra
     crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
     if opts.get("clarity_mode") == "dynamic" and str(opts.get("crf", "")).strip() != "": crf = str(max(0, min(51, int(float(opts["crf"])))))
-    cmd = ["ffmpeg", "-y", "-ss", str(start), "-to", str(end), "-i", str(path)]
+    cmd = ["ffmpeg", "-y"] + (["-loop", "1", "-framerate", "30", "-t", f"{total:.3f}", "-i", str(path)] if _is_image(path) else ["-ss", str(start), "-to", str(end), "-i", str(path)])
+    if not info["has_audio"]:
+        cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     if "[vout]" in vf:
         cmd += ["-filter_complex", vf, "-map", "[vout]"]
-        if info["has_audio"]: cmd += ["-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},aresample=48000"]
-        else: cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "1:a:0"]
+        if info["has_audio"]: cmd += ["-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},afade=t=in:st=0:d=0.03,afade=t=out:st={max(0,total-0.03):.3f}:d=0.03,aresample=48000"]
+        else: cmd += ["-map", "1:a:0"]
     elif info["has_audio"]:
-        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},aresample=48000", "-vf", vf]
+        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-af", f"apad=whole_dur={total:.3f},atrim=0:{total:.3f},afade=t=in:st=0:d=0.03,afade=t=out:st={max(0,total-0.03):.3f}:d=0.03,aresample=48000", "-vf", vf]
     else:
-        cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-vf", vf]
+        cmd += ["-map", "0:v:0", "-map", "1:a:0", "-vf", vf]
     if opts.get("fast_mode"): preset = "ultrafast"
     cmd += ["-t", f"{total:.3f}", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-preset", preset]
     if opts.get("clarity_mode") == "fixed": cmd += ["-b:v", f"{int(float(opts.get('bitrate_kbps') or 4000))}k"]
@@ -327,7 +332,7 @@ def export_mix_single(seq, opts, out):
         if p not in paths: paths.append(p)
     idx = {p: i for i, p in enumerate(paths)}
     cmd = ["ffmpeg", "-y"]
-    for p in paths: cmd += ["-i", str(p)]
+    for p in paths: cmd += (["-loop", "1", "-framerate", "30", "-i", str(p)] if _is_image(p) else ["-i", str(p)])
     _has_audio = {p: bool(probe(p).get("has_audio")) for p in paths}
     _silent_idx = {}
     for p in paths:
@@ -350,7 +355,7 @@ def export_mix_single(seq, opts, out):
         chain += f"[v{k}]"; vf.append(chain)
         _ln = ",dynaudnorm=f=100:g=5:p=0.9:m=20,aresample=48000" if opts.get("loudnorm") else ""
         if _has_audio[p]:
-            af.append(f"[{i}:a]atrim=start={st:.3f}:end={en:.3f},asetpts=PTS-STARTPTS,aresample=48000{_ln}[a{k}]")
+            af.append(f"[{i}:a]atrim=start={st:.3f}:end={en:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.03,afade=t=out:st={max(0,d-0.03):.3f}:d=0.03,aresample=48000{_ln}[a{k}]")
         else:
             af.append(f"[{_silent_idx[p]}:a]atrim=0:{d:.3f},asetpts=PTS-STARTPTS,aresample=48000[a{k}]")
     trans = opts.get("transition") or "none"
@@ -1879,7 +1884,8 @@ def _dir_videos(d):
 
 def batch_mix(items, opts):
     _set_out(opts)  # 简易混剪入口直调batch_mix不走do_export，旧版保存目录不生效
-    if opts.get("duration_mode") == "smart" and opts.get("mix_enabled") is not False:
+    _has_speech_src = any((not _is_image(it["path"])) and probe(it["path"]).get("has_audio") for it in items)
+    if opts.get("duration_mode") == "smart" and opts.get("mix_enabled") is not False and _has_speech_src:
         try:
             import core2
             return core2.batch_mix2(items, opts)
@@ -1899,7 +1905,12 @@ def batch_mix(items, opts):
     pool = []; smart = opts.get("duration_mode") == "smart"
     for it in items:
         info = probe(it["path"])
-        if opts.get("mix_enabled") is False:
+        if _is_image(it["path"]):
+            _pd = max(0.5, float(opts.get("photo_seconds") or 3))
+            pool.append((it["path"], 0.0, _pd, 0.0))
+        elif float(info.get("duration") or 0) <= 0:
+            continue
+        elif opts.get("mix_enabled") is False:
             pool.append((it["path"], 0.0, float(info["duration"]), 0.0))
         elif smart:
             sents = asr_sentences(it["path"], info)
@@ -1914,7 +1925,7 @@ def batch_mix(items, opts):
         else:
             segs = it.get("segments") or [auto_segment(info, opts, rng) for _ in range(8)]
             for seg in segs: pool.append((it["path"], float(seg[0]), float(seg[1]), 0.0))
-    if not pool: raise ValueError("没有可用片段")
+    if not pool: raise ValueError("没有可用片段：素材时长为0或无法读取，请换视频/图片素材")
     # 唐易逻辑：前几个素材顺序，其余乱序；无序则整体乱序；智能则按分数
     front_n = int(opts.get("front_order") or 0)
     if smart: pool.sort(key=lambda x: x[3], reverse=True)
@@ -2046,7 +2057,7 @@ def batch_mix(items, opts):
             _extra = (1 if intro_files else 0) + (1 if outro_files else 0)
             _td = 0.3 if (opts.get("transition") or "none") in ("fade", "dissolve", "slideleft", "wipeleft") else 0.0
             total_target = max(1.0, total_target - (_id if opts.get("intro_included", True) else 0) - _od)
-        chosen = []; acc = 0.0; guard = 0
+        chosen = []; acc = 0.0; guard = 0; by_stage = {0: [], 1: [], 2: [], 3: []}; has_text = False; _td = 0.0; _extra = 0
         if smart and pool:
             goal_lo = lo if hi > 0 else (total_target * 0.9 if total_target > 0 else 0)
             goal_hi = hi if hi > 0 else (total_target * 1.1 if total_target > 0 else 0)
@@ -2402,7 +2413,7 @@ def batch_mix(items, opts):
         music_pick = (rng.choice(music_files) if opts.get("music_random") else music_files[n % len(music_files)]) if music_files else None
         # v5.73: 出片前最终校验（选段级）——价格在尾区 + 开头第一句完整 +
         # 尾句完整促单；不过关换段重拼；仍不过关大声警告（不静默出片）
-        if smart:
+        if smart and any(by_stage.values()):
             _seq2, _probs = _final_check_seq(list(seq), by_stage, hook_used_keys, hi, pool)
             if _seq2:
                 _cmap = {(c[0], round(c[1], 3)): c for c in chosen}
@@ -2833,7 +2844,9 @@ def op_chroma_overlay(bg, green, opts):
     out = OUT / f"{int(time.time())}_chroma.mp4"; sim = float(opts.get("similarity") or 0.13); blend = float(opts.get("blend") or 0.02); x = int(float(opts.get("x") or 0)); y = int(float(opts.get("y") or 0))
     opac = min(1.0, max(0.0, float(opts.get("opacity") or 1.0))); sc = float(opts.get("scale_pct") or 100) / 100
     fc = f"[1:v]scale=iw*{sc}:ih*{sc},chromakey=0x00FF00:{sim}:{blend},format=yuva420p,colorchannelmixer=aa={opac}[fg];[0:v][fg]overlay={x}:{y}:shortest=1,format=yuv420p"
-    run(["ffmpeg", "-y", "-i", str(bg), "-stream_loop", "-1", "-i", str(green), "-filter_complex", fc, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", "-shortest", str(out)]); return [str(out)]
+    _bd = float(probe(bg).get("duration") or 0) or float(opts.get("seconds") or 5)
+    _gin = ["-loop", "1", "-framerate", "30", "-t", f"{_bd:.3f}", "-i", str(green)] if _is_image(green) else ["-stream_loop", "-1", "-i", str(green)]
+    run(["ffmpeg", "-y", "-i", str(bg)] + _gin + ["-filter_complex", fc, "-t", f"{_bd:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-c:a", "aac", "-shortest", str(out)]); return [str(out)]
 
 def op_image_effect(image, opts):
     dur = float(opts.get("seconds") or 3); out = OUT / f"{int(time.time())}_image_effect.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); effect = opts.get("effect") or "zoom_in"; frames = int(dur*30)
@@ -3029,7 +3042,7 @@ def op_independent(items,opts):
 def op_multi_process(path,opts):
     out=OUT/f"{int(time.time())}_multi.mp4"; speed=float(opts.get("speed") or 1)
     parts=[]
-    if opts.get("flip"): parts.append("hflip")
+    if opts.get("flip") in (True, "flip", "hflip", "1"): parts.append("hflip")
     rot=int(float(opts.get("rotate") or 0))
     if rot==90: parts.append("transpose=1")
     elif rot==180: parts.append("hflip,vflip")
@@ -3228,7 +3241,7 @@ def _folder_videos(folder):
 
 def op_storyboard_folders(opts):
     root = Path(opts.get("image_path") or "")
-    if not root.exists(): raise ValueError("请选择分镜根目录（里面按分镜建子文件夹）")
+    if not root.is_dir(): raise ValueError("请选择分镜根目录文件夹（里面按分镜建子文件夹）")
     subs = sorted([d for d in root.iterdir() if d.is_dir()], key=lambda x: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", x.name)])
     if not subs: raise ValueError("根目录下没有分镜子文件夹")
     per_dur = float(opts.get("seconds") or 5); rng = random.Random(int(opts.get("seed") or time.time_ns())); files = []
@@ -3247,7 +3260,7 @@ def op_storyboard_folders(opts):
 
 def op_simple_synth(opts):
     root = Path(opts.get("image_path") or "")
-    if not root.exists(): raise ValueError("请选择根目录（每个子文件夹合成一条）")
+    if not root.is_dir(): raise ValueError("请选择根目录文件夹（每个子文件夹合成一条）")
     subs = sorted([d for d in root.iterdir() if d.is_dir()], key=lambda x: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", x.name)])
     if not subs: raise ValueError("根目录下没有子文件夹")
     outs = []
@@ -3854,7 +3867,10 @@ def _load_timeline(opts, items=None):
     if opts.get("timeline"): return _norm_timeline(opts["timeline"])
     path = opts.get("project_path") or opts.get("image_path") or ""
     if path and Path(path).suffix.lower() == ".json" and Path(path).exists():
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except Exception:
+            raise ValueError("AI 指令文件不是有效的 JSON，请在图片/音频文件栏填指令 JSON 路径")
         if isinstance(data, dict) and data.get("commands"):
             return _run_ai_commands(data["commands"], opts, base=Path(path).parent)
         return _norm_timeline(data, base=Path(path).parent)
@@ -4044,7 +4060,7 @@ def list_presets():
 
 def op_preset_apply(items, opts):
     """预设包一键套用：调色+字幕样式+转场+比例组合（presets 目录可放自定义 JSON）。"""
-    name = opts.get("preset") or opts.get("param") or opts.get("subtitle") or "带货爆款"
+    name = _preset(opts, "带货爆款")
     preset = next((p for p in list_presets() if p.get("name") == name), None)
     if not preset:
         raise ValueError(f"没有这个预设：{name}。可选：{'、'.join(p['name'] for p in list_presets())}")
@@ -4169,7 +4185,7 @@ def op_keyframe_motion(path, opts):
 
 def op_color_preset(path, opts):
     """调色预设：电影感/日系清新/港风/胶片/黑金等一键套用。"""
-    name = opts.get("preset") or opts.get("param") or opts.get("color_preset") or "电影感"
+    name = _preset(opts, "电影感") if not opts.get("color_preset") else opts.get("color_preset")
     if name not in COLOR_PRESETS:
         raise ValueError(f"没有这个调色预设：{name}。可选：{'、'.join(k for k in COLOR_PRESETS if not k.isascii())}")
     o = dict(opts); o["color_preset"] = name; o["subtitle"] = ""
@@ -4180,7 +4196,7 @@ def op_color_preset(path, opts):
 
 def op_speed(path, opts):
     """变速：参数栏填倍速（0.5 慢动作 / 2 快进），音画同步。"""
-    try: sp = float(opts.get("param") or opts.get("speed") or 1.5)
+    try: sp = float(opts.get("param") or opts.get("speed") or opts.get("preset") or 1.5)
     except Exception: raise ValueError("倍速要填数字，如 0.5、1.5、2")
     sp = max(0.25, min(4.0, sp))
     info = probe(path)
@@ -4236,7 +4252,11 @@ def op_auto_music(path, opts):
     """自动配乐：音乐文件/文件夹自动混入，人声时自动压低（闪避）。"""
     src = opts.get("music_file") or opts.get("image_path") or opts.get("music_dir") or ""
     music = None
-    if src and Path(src).is_file(): music = Path(src)
+    if src and Path(src).is_file() and Path(src).suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".webm"):
+        try:
+            if probe(src).get("has_audio"): music = Path(src)
+        except Exception: pass
+    if not music and opts.get("music_dir"): src = opts.get("music_dir")
     elif src and Path(src).is_dir():
         cands = [p for p in sorted(Path(src).iterdir()) if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg")]
         if cands: music = cands[0]
@@ -4268,7 +4288,8 @@ def op_auto_music(path, opts):
 # 进度条/前后对比/倒放/旋转翻转。未复制 Editkin 代码。
 
 def _preset(opts, default=""):
-    return str(opts.get("preset") or opts.get("param") or default).strip() or default
+    v = str(opts.get("preset") or opts.get("param") or "").strip()
+    return default if v in ("", "默认") else v
 
 def _cap_end(path, opts):
     dur = probe(path)["duration"]
@@ -4282,6 +4303,8 @@ def _apply_vf(path, opts, vf, name, af=None):
     out = OUT / f"{int(time.time())}_{name}.mp4"
     base_af = af or f"apad=whole_dur={end:.3f},atrim=0:{end:.3f},aresample=48000"
     cmd = ["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path)]
+    if not info.get("has_audio"):
+        cmd += ["-f", "lavfi", "-t", f"{end:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     if "[vout]" in vf:
         cmd += ["-filter_complex", vf, "-map", "[vout]"]
     else:
@@ -4289,7 +4312,7 @@ def _apply_vf(path, opts, vf, name, af=None):
     if info.get("has_audio"):
         cmd += ["-map", "0:a:0", "-af", base_af]
     else:
-        cmd += ["-f", "lavfi", "-t", f"{end:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "1:a:0"]
+        cmd += ["-map", "1:a:0"]
     cmd += ["-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart", str(out)]
@@ -4654,14 +4677,16 @@ def op_sfx_pack(path, opts):
 def op_loop_music(path, opts):
     """音乐循环：背景音乐循环铺满整条+淡入淡出（图片栏选音乐）。"""
     music = opts.get("image_path") or ""
-    if not music or not Path(music).exists(): raise ValueError("请在图片/音频文件栏选择音乐文件")
+    if not music or not Path(music).exists() or _is_image(music):
+        raise ValueError("请在图片/音频文件栏选择音乐文件（mp3/wav等，不是图片）")
     dur, end = _cap_end(path, opts)
-    fc = (f"[1:a]atrim=0:{end:.3f},afade=t=in:d=1,afade=t=out:st={max(0, end-1.5):.2f}:d=1.5,volume=0.35[bg];"
+    fc = (f"[0:v]{ratio_filter(opts.get('ratio', '9:16'))}[vout];"
+          f"[1:a]atrim=0:{end:.3f},afade=t=in:d=1,afade=t=out:st={max(0, end-1.5):.2f}:d=1.5,volume=0.35[bg];"
           f"[0:a][bg]amix=inputs=2:duration=first:dropout_transition=0,aresample=48000[aout]")
     out = OUT / f"{int(time.time())}_loop_music.mp4"
     run(["ffmpeg", "-y", "-ss", "0", "-to", f"{end:.3f}", "-i", str(path),
          "-stream_loop", "-1", "-i", str(music), "-filter_complex", fc,
-         "-map", "0:v:0", "-map", "[aout]", "-vf", ratio_filter(opts.get("ratio", "9:16")),
+         "-map", "[vout]", "-map", "[aout]",
          "-t", f"{end:.3f}", "-c:v", "libx264", "-crf", "23", "-preset", "veryfast", "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)])
     print("音乐循环：已铺满整条并淡入淡出", flush=True)
@@ -5031,7 +5056,7 @@ def op_viral_clips(path, opts):
 def op_motion_cut(path, opts):
     """静止画面剪除（auto-editor 式）：freezedetect 找静止段并剪掉，保留前后余量。"""
     info = probe(path); dur = info["duration"]
-    try: freeze_sec = max(0.5, float(opts.get("param") or 2))
+    try: freeze_sec = max(0.5, float(opts.get("param") or opts.get("preset") or 2))
     except Exception: freeze_sec = 2.0
     r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path),
                         "-vf", f"freezedetect=n=-60dB:d={freeze_sec}", "-f", "null", "-"],
