@@ -1,0 +1,3130 @@
+import os, sys, traceback
+_tb = traceback
+# 崩溃日志：pythonw 无控制台，启动/导入期异常默认静默闪退。
+# 必须在其他 import 之前装好钩子，导入错误也能写 crash.log 并弹窗。
+def _crash_log(exc_type, exc, tb):
+    try:
+        _dir = os.path.dirname(os.path.abspath(__file__))
+        _text = "".join(_tb.format_exception(exc_type, exc, tb))
+        with open(os.path.join(_dir, "crash.log"), "a", encoding="utf-8") as _f:
+            _f.write("\n==== " + __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " ====\n" + _text)
+        if sys.platform.startswith("win"):
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, "软件启动出错，错误已写入程序目录 crash.log。\n\n" + _text[-800:], "AI批量混剪 出错", 0x10)
+    except Exception:
+        pass
+sys.excepthook = _crash_log
+import time, threading, zipfile, subprocess, shutil, hashlib, math, random
+import urllib.request, urllib.error
+from pathlib import Path
+import json
+# 程序目录：打包成 exe 时取 exe 所在目录，源码运行取 gui.py 所在目录。
+BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+ICON_PATH = BASE_DIR / "assets" / "app_icon.png"
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import app as core
+import license_core
+import update_check
+from version import APP_VERSION
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRect, QPointF, QRectF, QObject
+from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen,
+    QShortcut, QKeySequence, QPalette, QLinearGradient, QRadialGradient, QFont, QBrush)
+from PySide6.QtWidgets import QGraphicsOpacityEffect
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
+    QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
+    QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
+    QTableWidget, QTableWidgetItem, QListWidgetItem)
+
+CARDS = [
+    ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
+    ("快速合成", "视频多模式快速合成", "op", "quick_synth2", "mix"),
+    ("有序分镜组合", "按前后逻辑合成视频", "op", "storyboard_folders", "mix"),
+    ("简易混剪", "多视频抽取混剪合成", "mode", "batch_mix", "mix"),
+    ("无序混剪与合成", "随机合成素材", "mode", "batch_mix", "mix"),
+    ("独立剪辑", "子目录独立混剪合成", "op", "storyboard_folders", "mix"),
+    ("并列双屏", "视频左右拼接", "op", "leftright_screen", "grid"),
+    ("口播素材剪辑", "口播与场景素材剪辑", "op", "spoken_edit", "sub"),
+    ("字幕卡点混剪", "一句话一个镜头", "op", "subtitle_mix", "sub"),
+    ("抠像叠加", "抠像叠加其他素材上", "op", "chroma_overlay", "pic"),
+    ("叠化融合", "视频叠化背景之上", "op", "overlay_blend", "mix"),
+    ("简易合成", "多视频合成一起", "op", "simple_synth", "mix"),
+    ("替换插入混剪", "间隔插入其他视频", "op", "single_mix", "mix"),
+    ("素材循环展示", "显示三个画面展示位置", "op", "cycle_display2", "light"),
+    ("上下分屏", "视频上下拼接", "op", "updown_screen", "grid"),
+    ("全自动盘点", "盘点视频批量制作", "op", "inventory", "light"),
+    ("有序混剪与合成", "按顺序混剪或合成", "op", "same_order", "mix"),
+    ("视频循环合成", "视频循环到指定时长", "op", "loop_synth", "mix"),
+    ("音频混剪合成", "多个音频顺序随机组合", "op", "audio_mix", "sub"),
+    ("批量分割", "按片段批量导出", "mode", "split", "split"),
+    ("镜头拆分", "按镜头自动切分", "op", "scene_split", "split"),
+    ("停顿分割", "按语气停顿切分", "op", "silence_split", "split"),
+    ("视频裁剪", "多模式裁剪画面", "op", "video_crop_modes", "split"),
+    ("字幕烧录", "SRT字幕烧进画面", "op", "subtitle_burn", "sub"),
+    ("提取音频", "从视频提取声音", "op", "extract_audio", "sub"),
+    ("图片转视频", "图片生成动态视频", "op", "image_to_video", "pic"),
+    ("直播切片整理", "整理直播切片素材", "op", "live_slice", "pic"),
+    ("多屏拼接", "多画面同屏展示", "mode", "grid", "grid"),
+    ("草稿清单", "导出剪辑清单", "op", "draft_manifest", "light"),
+    ("格式转换", "转换视频格式", "op", "convert", "light"),
+    ("压缩视频", "减小文件体积", "op", "compress", "light"),
+    ("提取帧", "抽取视频画面帧", "op", "extract_frames", "pic"),
+    ("响度统一", "统一音频响度", "op", "audio_normalize", "sub"),
+    ("静音剪除", "自动剪掉没说话的片段", "op", "silence_cut", "split"),
+    ("字幕选段", "选一段字幕剪出对应视频", "op", "subtitle_clip", "sub"),
+    ("长视频切片", "长视频自动剪出高光短片", "op", "auto_highlight", "pic"),
+    ("无损快剪", "不重编码快速裁剪片段", "op", "lossless_trim", "split"),
+    ("字幕生成校正", "自动生成字幕并修错字", "op", "caption_fix", "sub"),
+    ("配置合成", "写一份配置自动合成视频", "op", "config_render", "mix"),
+    ("主题成片", "输入主题自动生成短视频", "op", "topic_video", "light"),
+    ("时间轴编辑", "片段排序删段改起止导出", "dialog", "timeline", "pro"),
+    ("字幕编辑", "逐句改字改时间导出烧录", "dialog", "caption_editor", "pro"),
+    ("逐字稿剪辑", "勾选文字稿句子剪视频", "dialog", "transcript", "pro"),
+    ("浮空影片框", "羽化边缘画中画浮空框", "op", "motion_floating", "pro"),
+    ("透视环绕", "直式透视环绕运镜", "op", "motion_perspective", "pro"),
+    ("双面板背景", "主片加双直式面板背景", "op", "motion_dual_panel", "pro"),
+    ("人名条", "底部名字加副标题条", "op", "lower_third", "pro"),
+    ("关键帧运镜", "推近拉远左右移动", "op", "keyframe_motion", "pro"),
+    ("调色预设", "电影感日系港风等一键调色", "op", "color_preset", "pro"),
+    ("字幕样式", "大字描边逐字高亮等样式", "op", "subtitle_style", "pro"),
+    ("预设包套用", "调色字幕转场一键组合", "op", "preset_apply", "pro"),
+    ("AI指令合成", "JSON命令清单批量剪辑", "op", "ai_commands", "pro"),
+    ("剪口头禅", "自动剪嗯啊那个等填充词", "op", "filler_cut", "pro"),
+    ("自动配乐", "音乐混入人声自动闪避", "op", "auto_music", "pro"),
+    ("变速", "慢动作或快进音画同步", "op", "speed", "pro"),
+    ("画面防抖", "稳定手持晃动画面", "op", "stabilize", "pro"),
+    ("人声降噪", "去底噪人声更干净", "op", "audio_denoise", "pro"),
+    ("LUT调色", "套用.cube调色文件", "op", "lut_apply", "pro"),
+    ("转场大全", "38种转场拼接素材", "op", "transition_pack", "pro"),
+    ("文字动画", "标题文字动画入场", "op", "text_animation", "pro"),
+    ("贴纸水印", "图片贴纸贴到画面", "op", "sticker_overlay", "pro"),
+    ("画中画", "第二条素材小窗叠加", "op", "pip_overlay", "pro"),
+    ("画布填充", "横竖转换背景填充", "op", "canvas_fill", "pro"),
+    ("音频波形图", "声音画成波形视频", "op", "audio_waveform", "pro"),
+    ("音量包络", "音量随时间变化", "op", "volume_envelope", "pro"),
+    ("变速曲线", "分段变速慢动作", "op", "speed_curve", "pro"),
+    ("滤镜大全", "20种一键滤镜", "op", "filter_pack", "pro"),
+    ("字幕动画", "字幕动画入场烧录", "op", "subtitle_animation", "pro"),
+    ("导出规格", "抖音B站小红书规格", "op", "export_preset", "pro"),
+    ("批量导出", "一次导出多比例", "op", "batch_export", "pro"),
+    ("卡点混剪", "按BPM节拍切镜头", "op", "beat_montage", "pro"),
+    ("音效添加", "叮咚扫过鼓点音效", "op", "sfx_pack", "pro"),
+    ("音乐循环", "背景音乐循环铺满", "op", "loop_music", "pro"),
+    ("播客剪辑", "剪静音口头禅统一响度", "op", "podcast_cut", "pro"),
+    ("模板套用", "带货探店旅行模板", "op", "template_apply", "pro"),
+    ("素材体检", "批量检测素材信息", "op", "media_info", "pro"),
+    ("自动调色", "自动校正曝光色彩", "op", "auto_color", "pro"),
+    ("白平衡", "校正画面偏色", "op", "white_balance", "pro"),
+    ("封面制作", "抽帧加大标题封面", "op", "cover_make", "pro"),
+    ("形状蒙版", "圆形圆角电影黑边", "op", "mask_shape", "pro"),
+    ("画面降噪", "去除噪点雪花", "op", "video_denoise", "pro"),
+    ("清晰放大", "放大分辨率加锐化", "op", "upscale", "pro"),
+    ("补帧流畅", "插帧到60帧", "op", "frame_interpolate", "pro"),
+    ("变声", "萝莉大叔机器人音", "op", "voice_change", "pro"),
+    ("音频特效", "混响空旷收音机", "op", "audio_effect", "pro"),
+    ("素材拼图", "多素材抽帧拼预览", "op", "contact_sheet", "pro"),
+    ("区域马赛克", "遮挡画面某区域", "op", "region_mosaic", "pro"),
+    ("进度条", "底部播放进度条", "op", "progress_bar", "pro"),
+    ("前后对比", "两条素材左右对比", "op", "compare_split", "pro"),
+    ("倒放", "画面声音一起倒放", "op", "reverse_video", "pro"),
+    ("旋转翻转", "旋转90镜像翻转", "op", "rotate_flip", "pro"),
+    ("素材库", "查看已导入素材信息", "dialog", "mediabin", "pro"),
+    ("快捷键", "查看全部快捷键", "dialog", "shortcuts", "pro"),
+]
+CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
+
+# ---------------- 2027 新年皮肤（与卡密后台同款） ----------------
+# 深酒红→中国红渐变底（自绘：福字灯笼/梅花/烟花/金色火花/底部2027）；
+# 功能卡片/参数输入红底金字；主按钮红金渐变；全软件一致。
+SKIN_QSS = """
+* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #ffe9c4; }
+QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #4a060e, stop:0.5 #800e1a, stop:1 #b01c22); }
+QWidget { background: transparent; }
+QLabel { background: transparent; color: #ffe9c4; }
+QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #ffe9c4; background: rgba(74,6,14,205); border: 1px solid rgba(255,205,110,190); border-radius: 16px; padding: 8px 16px; }
+QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #ffd98a; }
+QLabel#statusDot { font-size: 16px; color: #e8b34b; }
+QLabel#licLabel { color: #ffe9c4; font-weight: bold; background: rgba(74,6,14,215);
+    border: 1px solid rgba(255,205,110,200); border-radius: 12px; padding: 6px 8px; }
+QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 rgba(232,69,44,235), stop:0.5 rgba(192,39,45,235), stop:1 rgba(143,18,32,240));
+    color: #ffe9c4; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
+    border: 1px solid rgba(255,217,138,235); }
+QFrame#glassCard { background: rgba(94,10,18,215); border: 1px solid rgba(255,205,110,230);
+    border-radius: 20px; }
+QPushButton { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #a31621, stop:0.55 #8f1220, stop:1 #6e0a16);
+    border: 1px solid rgba(255,205,110,235);
+    border-radius: 16px; padding: 6px 16px; font-weight: bold; color: #ffe9c4; }
+QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #c0272d, stop:0.55 #a31621, stop:1 #800e1a); border-color: #ffd98a; color: #fff3d6; }
+QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #800e1a, stop:1 #54060f); color: #ffe9c4; }
+QPushButton:disabled { background: rgba(84,6,15,220); border-color: rgba(255,205,110,150); color: rgba(255,233,196,175); }
+QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); color: #ffe9c4;
+    border-color: rgba(255,217,138,245); }
+QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
+QPushButton#cardBtn { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #a31621, stop:0.55 #8f1220, stop:1 #6e0a16);
+    border: 1px solid rgba(255,205,110,235);
+    border-radius: 20px; padding: 10px; font-size: 15px; font-weight: bold; color: #ffe9c4; }
+QPushButton#cardBtn:disabled { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #7a101c, stop:1 #54060f); border-color: rgba(255,205,110,160); color: rgba(255,233,196,205); }
+QPushButton#catBtn:disabled { background: rgba(84,6,15,220); color: rgba(255,233,196,175); }
+QPushButton#cardBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #c0272d, stop:0.55 #a31621, stop:1 #800e1a);
+    border: 1px solid #ffd98a; color: #fff3d6; }
+QPushButton#cardBtn:pressed { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #800e1a, stop:1 #54060f); color: #ffe9c4; }
+QPushButton#goBtn { font-size: 26px; padding: 18px; color: #ffe9c4; border-radius: 22px;
+    border: 1px solid rgba(255,217,138,245);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); }
+QPushButton#goBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
+QPushButton#goBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
+QPushButton#stopBtn { font-size: 22px; padding: 12px; color: #ffd98a; border-radius: 20px;
+    border: 1px solid rgba(255,205,110,235);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(94,10,18,235), stop:1 rgba(58,4,10,240)); }
+QPushButton#stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 rgba(122,16,26,240), stop:1 rgba(74,6,14,245)); }
+QPushButton#stopBtn:disabled { background: rgba(94,10,18,110); color: rgba(255,217,138,150); }
+QPushButton#loginBtn { color: #ffe9c4; padding: 8px 22px; border-radius: 16px;
+    border: 1px solid rgba(255,217,138,245);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); }
+QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
+QPushButton#loginBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
+QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(94,10,18,235);
+    border: 1px solid rgba(255,205,110,240); border-radius: 14px; padding: 4px 12px; min-height: 26px;
+    color: #ffe9c4; selection-background-color: #c0272d; selection-color: #fff3d6; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    background: rgba(122,16,26,245); border-color: #ffd98a; color: #fff3d6; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { width: 0; height: 0; border-left: 6px solid transparent;
+    border-right: 6px solid transparent; border-top: 8px solid #ffd98a; }
+QComboBox QAbstractItemView { background: rgba(94,10,18,250); border: 1px solid rgba(232,179,75,240);
+    border-radius: 12px; color: #ffe9c4; selection-background-color: rgba(192,39,45,235);
+    selection-color: #fff3d6; outline: none; }
+QListWidget, QTextEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QListView, QTreeView, QTableView {
+    background: rgba(94,10,18,238);
+    border: 1px solid rgba(255,205,110,235); border-radius: 18px; padding: 6px; color: #ffe9c4;
+    selection-background-color: #c0272d; selection-color: #fff3d6;
+    alternate-background-color: rgba(110,10,22,235); gridline-color: rgba(255,205,110,90); }
+QListWidget::item, QListView::item, QTreeView::item { border-radius: 10px; padding: 4px 8px; color: #ffe9c4; }
+QListWidget::item:hover, QListView::item:hover, QTreeView::item:hover, QTableWidget::item:hover {
+    background: rgba(163,22,33,220); color: #fff3d6; }
+QListWidget::item:selected, QListView::item:selected, QTreeView::item:selected, QTableWidget::item:selected {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #c0272d, stop:1 #8f1220); color: #fff3d6; }
+QHeaderView::section { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #c0272d, stop:1 #8f1220); border: none;
+    border-bottom: 1px solid rgba(255,205,110,200); padding: 6px; font-weight: bold; color: #ffe9c4; }
+QTabWidget::pane { background: rgba(94,10,18,140); border: 1px solid rgba(255,205,110,200);
+    border-radius: 18px; }
+QTabBar::tab { background: rgba(110,10,22,225); border: 1px solid rgba(255,205,110,220);
+    border-radius: 14px; padding: 6px 16px; margin-right: 6px; font-weight: bold; color: #ffe9c4; }
+QTabBar::tab:hover { background: rgba(163,22,33,235); color: #fff3d6; }
+QTabBar::tab:selected { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #e8452c, stop:1 #8f1220); color: #ffe9c4; border-color: rgba(255,217,138,245); }
+QCheckBox, QRadioButton { background: transparent; spacing: 6px; color: #ffe9c4; }
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+    background: rgba(84,6,15,220); color: rgba(255,233,196,205); border-color: rgba(255,205,110,160); }
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: rgba(255,233,196,205); }
+QListWidget:disabled, QTextEdit:disabled, QPlainTextEdit:disabled, QTableWidget:disabled, QListView:disabled, QTreeView:disabled { background: rgba(84,6,15,225); color: rgba(255,233,196,175); }
+QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
+QCheckBox::indicator { border: 1px solid rgba(255,205,110,235); border-radius: 6px; background: rgba(94,10,18,235); }
+QCheckBox::indicator:checked { background: #c0272d; border-color: #ffd98a; }
+QRadioButton::indicator { border: 1px solid rgba(255,205,110,235); border-radius: 10px; background: rgba(94,10,18,235); }
+QRadioButton::indicator:checked { background: #c0272d; border-color: #ffd98a; }
+QScrollArea { background: transparent; border: none; }
+QScrollBar:vertical { width: 12px; background: rgba(94,10,18,160); border-radius: 6px; }
+QScrollBar::handle:vertical { background: rgba(232,179,75,215); border-radius: 6px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: rgba(255,205,110,245); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { height: 12px; background: rgba(94,10,18,160); border-radius: 6px; }
+QScrollBar::handle:horizontal { background: rgba(232,179,75,215); border-radius: 6px; min-width: 36px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QProgressBar { border: 1px solid rgba(255,205,110,235); border-radius: 12px; background: rgba(94,10,18,200);
+    height: 16px; text-align: center; color: #ffe9c4; font-weight: bold; }
+QProgressBar::chunk { border-radius: 10px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #e8b34b, stop:0.5 #e8452c, stop:1 #c0272d); }
+QGroupBox { border: 1px solid rgba(255,205,110,220); border-radius: 18px; margin-top: 10px;
+    background: rgba(94,10,18,120); font-weight: bold; color: #ffe9c4; }
+QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #ffd98a; }
+QMessageBox { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #5e0a12, stop:0.55 #8f1220, stop:1 #c0272d); }
+QMessageBox QLabel { color: #ffe9c4; }
+QFileDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 #5e0a12, stop:0.55 #8f1220, stop:1 #c0272d); }
+QFileDialog QLabel, QFileDialog QCheckBox { color: #ffe9c4; }
+QFileDialog QListView, QFileDialog QTreeView { background: rgba(94,10,18,245); color: #ffe9c4;
+    border: 1px solid rgba(255,205,110,235); border-radius: 12px;
+    selection-background-color: #c0272d; selection-color: #fff3d6; }
+QToolTip { background: rgba(94,10,18,245); color: #ffe9c4; border: 1px solid rgba(255,205,110,230);
+    border-radius: 10px; padding: 4px 8px; }
+"""
+
+
+def _draw_lantern(pa, cx, top, w, h, sway=0.0):
+    """红灯笼：金顶金底、竖骨、福字、流苏。"""
+    cx = cx + sway
+    pa.save()
+    pa.setPen(QPen(QColor(232, 179, 75), 2))
+    pa.drawLine(QPointF(cx, top - 26), QPointF(cx, top))
+    body = QRectF(cx - w / 2, top, w, h)
+    grad = QRadialGradient(body.center(), w * 0.72)
+    grad.setColorAt(0, QColor(240, 84, 52))
+    grad.setColorAt(0.65, QColor(205, 38, 40))
+    grad.setColorAt(1, QColor(150, 18, 28))
+    pa.setBrush(QBrush(grad))
+    pa.setPen(QPen(QColor(255, 205, 110, 200), 1.4))
+    pa.drawEllipse(body)
+    pa.setBrush(Qt.NoBrush)
+    pa.setPen(QPen(QColor(255, 190, 90, 130), 1.2))
+    for f in (-0.72, -0.42, 0.42, 0.72):
+        pa.drawEllipse(QRectF(cx - w / 2 * abs(f) - w * 0.14, top, w * (abs(f) + 0.28), h))
+    pa.setBrush(QBrush(QColor(232, 179, 75)))
+    pa.setPen(Qt.NoPen)
+    pa.drawRoundedRect(QRectF(cx - w * 0.2, top - 7, w * 0.4, 9), 3, 3)
+    pa.drawRoundedRect(QRectF(cx - w * 0.2, top + h - 2, w * 0.4, 9), 3, 3)
+    pa.setPen(QColor(255, 233, 196))
+    pa.setFont(QFont("Microsoft YaHei", max(13, int(w * 0.34)), QFont.Bold))
+    pa.drawText(body, Qt.AlignCenter, "福")
+    pa.setPen(QPen(QColor(232, 179, 75), 2))
+    for dx in (-10, -5, 0, 5, 10):
+        pa.drawLine(QPointF(cx + dx, top + h + 7), QPointF(cx + dx * 1.3, top + h + 34))
+    pa.restore()
+
+def _draw_plum(pa, x, y, scale, flip=1):
+    """梅花枝：深棕枝条 + 粉梅五瓣 + 金蕊。"""
+    pa.save()
+    pa.translate(x, y)
+    pa.scale(flip * scale, scale)
+    pa.setPen(QPen(QColor(74, 32, 22, 220), 5, Qt.SolidLine, Qt.RoundCap))
+    branch = QPainterPath(QPointF(0, 0))
+    branch.cubicTo(QPointF(60, -14), QPointF(120, -34), QPointF(185, -30))
+    pa.drawPath(branch)
+    pa.setPen(QPen(QColor(74, 32, 22, 200), 3, Qt.SolidLine, Qt.RoundCap))
+    twig = QPainterPath(QPointF(70, -18))
+    twig.cubicTo(QPointF(95, -44), QPointF(115, -58), QPointF(140, -64))
+    pa.drawPath(twig)
+    rng = random.Random(2027)
+    spots = [(28, -8), (62, -20), (96, -28), (128, -32), (162, -30), (104, -50), (136, -62), (46, -2)]
+    for fx, fy in spots:
+        r = rng.uniform(9, 14)
+        for i in range(5):
+            a = math.radians(i * 72 - 90)
+            petal = QPointF(fx + math.cos(a) * r * 0.62, fy + math.sin(a) * r * 0.62)
+            pa.setBrush(QBrush(QColor(255, 168, 188, 235)))
+            pa.setPen(QPen(QColor(220, 90, 120, 160), 1))
+            pa.drawEllipse(petal, r * 0.58, r * 0.58)
+        pa.setBrush(QBrush(QColor(255, 214, 110)))
+        pa.setPen(Qt.NoPen)
+        pa.drawEllipse(QPointF(fx, fy), 3.2, 3.2)
+    pa.restore()
+
+def _draw_firework(pa, cx, cy, r, color, alpha=170):
+    pa.save()
+    for i in range(18):
+        a = math.radians(i * 20)
+        c = QColor(color)
+        c.setAlpha(alpha)
+        pa.setPen(QPen(c, 2, Qt.SolidLine, Qt.RoundCap))
+        pa.drawLine(QPointF(cx + math.cos(a) * r * 0.35, cy + math.sin(a) * r * 0.35),
+                    QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r))
+        pa.setBrush(QBrush(c)); pa.setPen(Qt.NoPen)
+        pa.drawEllipse(QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r), 2.6, 2.6)
+    pa.restore()
+
+def paint_newyear(pa, rect, t=0.0):
+    """2027 新年背景：深酒红→中国红渐变 + 灯笼 + 梅花 + 烟花 + 金色火花 + 底部 2027。"""
+    w, h = rect.width(), rect.height()
+    grad = QLinearGradient(0, 0, w, h)
+    grad.setColorAt(0, QColor(74, 6, 14))
+    grad.setColorAt(0.5, QColor(128, 14, 26))
+    grad.setColorAt(1, QColor(176, 28, 34))
+    pa.fillRect(rect, QBrush(grad))
+    glow = QRadialGradient(w * 0.5, h * 0.32, max(w, h) * 0.62)
+    glow.setColorAt(0, QColor(255, 170, 80, 52))
+    glow.setColorAt(1, QColor(255, 170, 80, 0))
+    pa.fillRect(rect, QBrush(glow))
+    rng = random.Random(20270101)
+    for _ in range(90):  # 金色火花
+        x, y = rng.uniform(0, w), rng.uniform(0, h)
+        r = rng.uniform(0.8, 2.6)
+        tw = 0.55 + 0.45 * math.sin(t * 2.2 + x * 0.05)
+        pa.setBrush(QBrush(QColor(255, 214, 110, int(150 * tw))))
+        pa.setPen(Qt.NoPen)
+        pa.drawEllipse(QPointF(x, y), r, r)
+    _draw_firework(pa, w * 0.86, h * 0.2, 62, QColor(255, 205, 110), 150)
+    _draw_firework(pa, w * 0.68, h * 0.12, 40, QColor(255, 168, 188), 130)
+    _draw_firework(pa, w * 0.14, h * 0.78, 48, QColor(255, 205, 110), 110)
+    sway = math.sin(t * 1.4) * 4
+    # 灯笼只挂极边角小号，避开顶部标题/头像/右上按钮区（曾压住标题）
+    if w >= 760:
+        _draw_lantern(pa, 30, 30, 44, 38, sway * 0.6)
+        _draw_lantern(pa, w - 30, 30, 44, 38, -sway * 0.6)
+    _draw_plum(pa, -6, h - 26, 1.0, flip=1)
+    _draw_plum(pa, w + 6, 150, 0.8, flip=-1)  # 右上梅花下移，避开按钮区
+    pa.save()
+    pa.setPen(QColor(255, 205, 110, 46))
+    pa.setFont(QFont("Microsoft YaHei", 92, QFont.Bold))
+    pa.drawText(QRectF(0, h - 128, w, 118), Qt.AlignHCenter | Qt.AlignBottom, "2027")
+    pa.restore()
+
+def paint_glass_bg(widget, painter, t=0.0):
+    """2027 新年背景自绘（与卡密后台同款）。QSS 背景在 Windows 上会被 central widget 盖住，
+    故背景必须由控件自己 paintEvent 画；t 驱动灯笼轻摆+火花闪烁。"""
+    painter.setRenderHint(QPainter.Antialiasing)
+    paint_newyear(painter, widget.rect(), t)
+
+class GlassWidget(QWidget):
+    """主窗口 central widget：自绘 2027 新年背景，灯笼轻摆（低频刷新不卡界面）。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._t0 = time.time()
+        self._anim = QTimer(self)
+        self._anim.timeout.connect(self.update)
+        self._anim.start(120)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass_bg(self, painter, time.time() - self._t0)
+        super().paintEvent(event)
+
+class GlassDialog(QDialog):
+    """所有弹窗基类（含登录卡密窗）：自绘 2027 新年背景，与主窗口一致。"""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass_bg(self, painter)
+        super().paintEvent(event)
+
+def apply_dark_titlebar(widget):
+    """Windows 标题栏改深酒红+奶油金字（DWM，与卡密后台同款）；非 Windows/旧系统静默降级。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        dwm = ctypes.windll.dwmapi
+        def set_attr(attr, value):
+            v = ctypes.c_int(value)
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        set_attr(20, 1)          # DWMWA_USE_IMMERSIVE_DARK_MODE（Win10 1809+/Win11）
+        set_attr(19, 1)          # 旧版 Win10 同一属性编号
+        # COLORREF 是 0x00BBGGRR：深酒红 RGB(92,14,20)，奶油金 RGB(255,233,196)
+        set_attr(35, 0x00140E5C)  # DWMWA_CAPTION_COLOR（Win11）
+        set_attr(36, 0x00C4E9FF)  # DWMWA_TEXT_COLOR（Win11）
+        set_attr(34, 0x00140E5C)  # DWMWA_BORDER_COLOR（Win11）
+    except Exception:
+        pass
+
+class _TitleBarFilter(QObject):
+    """主窗口/弹窗/消息框/文件框一显示就套深酒红标题栏，全软件一致。"""
+    def eventFilter(self, obj, event):
+        try:
+            if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+                apply_dark_titlebar(obj)
+        except Exception:
+            pass
+        return False
+
+def mask_key(key):
+    """卡密打码：只露头尾各4位，中间 ***；短卡全打码。"""
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "*" * len(key)
+    return f"{key[:4]}***{key[-4:]}"
+
+def masked_saved_key():
+    """本机已保存卡密的打码形式；没保存返回空。"""
+    try:
+        f = lic_file()
+        return mask_key(f.read_text(encoding="utf-8")) if f.exists() else ""
+    except Exception:
+        return ""
+
+def license_error_advice(err):
+    """卡密错误分类 -> (弹窗标题, 正文)：写清原因+怎么办。"""
+    e = str(err or "").strip()
+    if not e or "请输入" in e or "先输入" in e:
+        return "卡密错误", "还没有输入卡密。\n\n请把买到的卡密完整粘贴进来再点登录，注意不要带空格。"
+    if any(k in e for k in ("连接不上", "网络", "超时", "服务器", "未配置云验证")):
+        return "连接失败", f"{e}\n\n这是网络问题，不是卡密的问题。请检查电脑网络（能正常打开网页吗），然后点登录重试；一直连不上请联系卖家。"
+    if "禁用" in e or "停用" in e or "封" in e:
+        return "卡密错误", f"{e}\n\n这张卡密已被禁用，不能登录。请联系卖家确认，或换一张新卡密。"
+    if "过期" in e or "到期" in e:
+        return "卡密错误", f"{e}\n\n这张卡密已经到期。请联系卖家购买续费卡密，输入新卡密即可继续使用。"
+    if any(k in e for k in ("其他设备", "别的电脑", "已绑定", "绑定了", "换机", "解绑")):
+        return "卡密错误", f"{e}\n\n这张卡密可能已绑定在另一台电脑上。请先在原电脑点「解绑」，再在这台电脑登录；原电脑不在身边请联系卖家处理。"
+    if "无效" in e or "不存在" in e or "错误" in e:
+        return "卡密错误", f"{e}\n\n请检查卡密是否输错：建议直接复制粘贴，不要手打，注意不要多空格、不要漏字符。确认无误还不行，请联系卖家核对这张卡。"
+    return "卡密错误", f"{e}\n\n请检查卡密是否输错（建议复制粘贴），确认无误还不行请联系卖家。"
+
+def app_icon():
+    """软件图标（assets/app_icon.png）；文件缺失时返回空图标不崩。"""
+    try:
+        if ICON_PATH.exists():
+            return QIcon(str(ICON_PATH))
+    except Exception:
+        pass
+    return QIcon()
+
+def round_pixmap(size=56):
+    """吉祥物头像：图标图圆形裁切；无图返回空 QPixmap。"""
+    try:
+        src = QPixmap(str(ICON_PATH))
+        if src.isNull():
+            return QPixmap()
+        src = src.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        out = QPixmap(size, size); out.fill(Qt.transparent)
+        painter = QPainter(out); painter.setRenderHint(QPainter.Antialiasing)
+        path = QPainterPath(); path.addEllipse(0, 0, size, size)
+        painter.setClipPath(path)
+        painter.drawPixmap((size - src.width()) // 2, (size - src.height()) // 2, src)
+        painter.end()
+        return out
+    except Exception:
+        return QPixmap()
+
+
+
+class Worker(QThread):
+    log = Signal(str)
+    done = Signal(list)
+    failed = Signal(str)
+    stopped = Signal()
+    def request_stop(self): core.request_stop()
+    def __init__(self, kind, payload, opname):
+        super().__init__()
+        self.kind, self.payload, self.opname = kind, payload, opname
+    def stamp(self):
+        t = time.localtime()
+        return f"{t.tm_hour}时{t.tm_min:02d}分{t.tm_sec:02d}秒"
+    def run(self):
+        core.clear_stop()
+        self.log.emit(f"{self.stamp()} [{self.opname}] 正在准备素材和片段…")
+        try:
+            if self.kind == "scan":
+                items = core.scan(self.payload)
+                self.done.emit(items)
+                return
+            opts = self.payload["options"]
+            if self.kind == "export" and opts.get("mode") == "batch_mix":
+                done_n = [0]
+                def _prog(_p):
+                    done_n[0] += 1
+                    self.log.emit(f"{self.stamp()} [{self.opname}] 导出第：{done_n[0]}个视频成功")
+                _th = core._adaptive_threads() if int(opts.get("threads") or 0) <= 0 else max(1, min(int(opts.get("threads") or 0), core._adaptive_threads()))
+                self.log.emit(f"线程数：{_th}（{'自动，按 CPU' if int(opts.get('threads') or 0) <= 0 else '手动'}，本机 {core._cpu_count()} 核）；显卡硬编：{'NVENC 已启用' if core._nvenc_ok() else '未启用，走 CPU 编码'}")
+                o = dict(opts); o["seed"] = int(time.time() * 1000); o["threads"] = int(opts.get("threads") or 0); o["progress"] = _prog
+                allf = core.do_export({"items": self.payload["items"], "options": o})
+                self.done.emit(allf)
+                return
+            if self.kind == "op":
+                files = core.do_op(self.payload)
+            else:
+                files = core.do_export(self.payload)
+            for f in files:
+                self.log.emit(f"{self.stamp()} [{self.opname}] 合成成功：{os.path.basename(str(f))}")
+            self.done.emit(files)
+        except core.StoppedError:
+            self.stopped.emit()
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class MixWorker(QThread):
+    line = Signal(str); done = Signal(int); failed = Signal(str)
+    def __init__(self, folder, opts, count, threads, title="简易混剪"):
+        super().__init__(); self.folder, self.opts, self.count, self.threads, self.title = folder, opts, count, threads, title; self.stop_flag = False
+    def run(self):
+        core.clear_stop()
+        try:
+            items = core.scan(self.folder, recursive=self.opts.get("recursive", True))
+            done_n = [0]
+            def _prog(_p):
+                done_n[0] += 1
+                self.line.emit(f"{time.strftime('%H时%M分%S秒')} [{self.title}] 导出第：{done_n[0]}个视频成功")
+            _th = core._adaptive_threads() if int(self.threads) <= 0 else max(1, min(int(self.threads), core._adaptive_threads()))
+            self.line.emit(f"{time.strftime('%H时%M分%S秒')} 线程数：{_th}（{'自动，按 CPU' if int(self.threads) <= 0 else '手动'}，本机 {core._cpu_count()} 核）；显卡硬编：{'NVENC 已启用' if core._nvenc_ok() else '未启用，走 CPU 编码'}")
+            o = dict(self.opts); o["output_count"] = self.count; o["seed"] = int(time.time() * 1000); o["threads"] = max(0, int(self.threads)); o["progress"] = _prog
+            core.batch_mix(items, o)
+            self.done.emit(done_n[0])
+        except core.StoppedError: self.done.emit(done_n[0])
+        except Exception: self.failed.emit(traceback.format_exc())
+
+class SimpleMixDialog(GlassDialog):
+    def __init__(self, parent=None, title="简易混剪", preset=None):
+        super().__init__(parent); self.title = title; self.setWindowTitle(title); self.resize(1080, 760)
+        lay = QVBoxLayout(self); grid = QGridLayout(); lay.addLayout(grid)
+        def dirrow(r, label, chk_text=None):
+            chk = None
+            if chk_text: chk = QCheckBox(chk_text); grid.addWidget(chk, r, 0)
+            grid.addWidget(QLabel(label), r, 1)
+            ed = QLineEdit(); grid.addWidget(ed, r, 2)
+            b1 = QPushButton("选择目录"); b2 = QPushButton("打开目录")
+            grid.addWidget(b1, r, 3); grid.addWidget(b2, r, 4)
+            combo = QComboBox(); combo.addItems(["随机不重复", "顺序使用"]); grid.addWidget(combo, r, 5)
+            tot = QLabel("总数："); grid.addWidget(tot, r, 6)
+            b1.clicked.connect(lambda: self._pick(ed, tot)); b2.clicked.connect(lambda: self._open(ed.text()))
+            return chk, ed, combo, tot
+        self.mat_chk, self.mat_dir, self.mat_combo, self.mat_tot = dirrow(0, "素材目录：")
+        self.mat_tot.setText("素材总数：")
+        self.subfolder = QCheckBox("加载下一级文件夹"); self.subfolder.setChecked(True); grid.addWidget(self.subfolder, 0, 7)
+        self.audio_chk, self.audio_dir, self.audio_combo, self.audio_tot = dirrow(1, "音频目录：", "替换音频")
+        self.intro_chk, self.intro_dir, self.intro_combo, self.intro_tot = dirrow(2, "片头目录：", "加片头")
+        self.outro_chk, self.outro_dir, self.outro_combo, self.outro_tot = dirrow(3, "片尾目录：", "加片尾")
+        self.music_chk, self.music_dir, self.music_combo, self.music_tot = dirrow(4, "音乐目录：", "加背景音乐")
+        r5 = QHBoxLayout()
+        self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 5); self.bgvol.setValue(0.3); self.bgvol.setSingleStep(0.1)
+        self.bg_fade = QCheckBox("背景音淡入淡出")
+        self.fgvol = QDoubleSpinBox(); self.fgvol.setRange(0, 5); self.fgvol.setValue(1); self.fgvol.setSingleStep(0.1)
+        self.fg_fade = QCheckBox("前景音淡入淡出")
+        for w in [QLabel("背景音量："), self.bgvol, QLabel("倍"), self.bg_fade, QLabel("前景音量："), self.fgvol, QLabel("倍"), self.fg_fade]: r5.addWidget(w)
+        lay.addLayout(r5)
+        self.mix_on = QCheckBox("是否混剪 混剪设置，对主素材生效"); self.mix_on.setChecked(True); lay.addWidget(self.mix_on)
+        r6 = QHBoxLayout()
+        self.dur_custom = QRadioButton("自定义时长 随机"); self.dur_custom.setChecked(True)
+        self.dur_min = QDoubleSpinBox(); self.dur_min.setRange(0.5, 60); self.dur_min.setValue(2)
+        self.dur_max = QDoubleSpinBox(); self.dur_max.setRange(0.5, 120); self.dur_max.setValue(3)
+        self.dur_pct = QRadioButton("抽取单个片段的")
+        self.percent = QSpinBox(); self.percent.setRange(1, 100); self.percent.setValue(20)
+        self.from_zero = QCheckBox("从头0秒随机抽取"); self.from_front = QCheckBox("从中前部随机抽取")
+        for w in [self.dur_custom, self.dur_min, QLabel("秒 到"), self.dur_max, QLabel("秒之间"), self.dur_pct, self.percent, QLabel("%时长"), self.from_zero, self.from_front]: r6.addWidget(w)
+        lay.addLayout(r6)
+        lay.addWidget(QLabel("四种时长模式："))
+        r7 = QHBoxLayout()
+        self.tm_range = QRadioButton("生成单个视频时长：随机"); self.tm_range.setChecked(True)
+        self.total_min = QSpinBox(); self.total_min.setRange(1, 3600); self.total_min.setValue(88)
+        self.total_max = QSpinBox(); self.total_max.setRange(1, 7200); self.total_max.setValue(206)
+        self.trim_excess = QCheckBox("裁剪超出时长部分"); self.trim_excess.setChecked(True)
+        self.tm_audio = QRadioButton("生成单个视频时长以选择的替换的音频的时长为准")
+        for w in [self.tm_range, self.total_min, QLabel("秒 到"), self.total_max, QLabel("秒之间"), self.trim_excess, self.tm_audio]: r7.addWidget(w)
+        lay.addLayout(r7)
+        r8 = QHBoxLayout()
+        self.tm_count = QRadioButton("每次使用"); self.count_mat = QSpinBox(); self.count_mat.setRange(1, 500); self.count_mat.setValue(10)
+        self.tm_all = QRadioButton("每次所有素材合成"); self.front_n = QSpinBox(); self.front_n.setRange(0, 100); self.front_n.setValue(3)
+        for w in [self.tm_count, self.count_mat, QLabel("个素材合成"), self.tm_all, QLabel("前几个素材顺序"), self.front_n, QLabel("后面素材全部乱序")]: r8.addWidget(w)
+        lay.addLayout(r8)
+        r9 = QHBoxLayout()
+        self.intro_included = QCheckBox("片头内置【计入生成视频的时长】"); self.intro_included.setChecked(True)
+        self.intro_mix = QCheckBox("片头视频也应用混剪抽取")
+        self.no_repeat = QCheckBox("素材不重复使用"); self.stop_once = QCheckBox("素材使用1次后就停止")
+        self.smart = QCheckBox("逻辑混剪（整句选取，按话术顺序）"); self.smart.setChecked(True)
+        for w in [self.intro_included, self.intro_mix, self.no_repeat, self.stop_once, self.smart]: r9.addWidget(w)
+        lay.addLayout(r9)
+        r10 = QHBoxLayout()
+        self.cl_fixed = QRadioButton("固定码率："); self.cl_fixed.setChecked(True)
+        self.bitrate = QSpinBox(); self.bitrate.setRange(200, 50000); self.bitrate.setValue(5000)
+        self.cl_dyn = QRadioButton("动态码率："); self.crf = QSpinBox(); self.crf.setRange(0, 51); self.crf.setValue(23)
+        self.trans_on = QCheckBox("加转场")
+        self.transition = QComboBox()
+        for lab, val in [("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]: self.transition.addItem(lab, val)
+        self.fast = QCheckBox("极速模式[速度更快]")
+        for w in [QLabel("清晰度"), self.cl_fixed, self.bitrate, QLabel("kb/s"), self.cl_dyn, self.crf, QLabel("(0~51) 推荐23"), self.trans_on, QLabel("转场效果："), self.transition, self.fast]: r10.addWidget(w)
+        lay.addLayout(r10)
+        r11 = QHBoxLayout()
+        self.mat_res = QLabel("素材分辨率  竖屏：1080*1920")
+        self.same_res = QPushButton("设置一样的分辨率"); self.same_res.clicked.connect(self._same_res)
+        self.out_res = QComboBox()
+        for lab, val in [("高清 1080*1920 竖版", (1080, 1920)), ("高清 1920*1080 横版", (1920, 1080)), ("1080*1080 方版", (1080, 1080)), ("720*1280 竖版", (720, 1280))]: self.out_res.addItem(lab, val)
+        self.name_mode = QComboBox()
+        for lab, val in [("按第一个素材文件名", "first"), ("默认文件名", "default")]: self.name_mode.addItem(lab, val)
+        for w in [self.mat_res, self.same_res, QLabel("导出分辨率："), self.out_res, QLabel("导出文件名："), self.name_mode]: r11.addWidget(w)
+        lay.addLayout(r11)
+        r12 = QHBoxLayout()
+        self.gpu = QComboBox()
+        for lab, val in [("Nvidia显卡", "nvidia"), ("不使用显卡加速", "none")]: self.gpu.addItem(lab, val)
+        self.gpu_btn = QPushButton("检测本机显卡"); self.gpu_btn.clicked.connect(self._gpu_check)
+        self.flip_on = QCheckBox("左右翻转")
+        self.flip_mode = QComboBox()
+        for lab, val in [("全部左右翻转", "flip"), ("随机左右翻转", "random"), ("间隔左右翻转", "interval")]: self.flip_mode.addItem(lab, val)
+        self.flip_mode.setCurrentIndex(1)
+        for w in [QLabel("显卡加速："), self.gpu, self.gpu_btn, self.flip_on, self.flip_mode]: r12.addWidget(w)
+        lay.addLayout(r12)
+        r125 = QHBoxLayout()
+        self.prod_price = QLineEdit(); self.prod_price.setPlaceholderText("如 29.9元（缺价格句时生成补句用，不填不编数字）")
+        self.prod_points = QLineEdit(); self.prod_points.setPlaceholderText("如 防漏,保温12小时,316不锈钢（逗号分隔）")
+        self.prod_audience = QLineEdit(); self.prod_audience.setPlaceholderText("如 宝妈（可空，自动识别）")
+        for w in [QLabel("产品价格："), self.prod_price, QLabel("核心卖点："), self.prod_points, QLabel("目标人群："), self.prod_audience]: r125.addWidget(w)
+        lay.addLayout(r125)
+        r126 = QHBoxLayout()
+        self.erchuang = QCheckBox("二创处理（多素材打碎重组，提高过原创几率）"); self.erchuang.setChecked(True)
+        self.fx_sticker = QCheckBox("贴纸"); self.fx_sticker.setChecked(True)
+        self.fx_sfx = QCheckBox("特效声"); self.fx_sfx.setChecked(True)
+        self.fx_speed = QCheckBox("变速"); self.fx_speed.setChecked(True)
+        self.fx_zoom = QCheckBox("画面推近"); self.fx_zoom.setChecked(True)
+        self.fx_pip = QCheckBox("画中画特写"); self.fx_pip.setChecked(True)
+        self.fx_subtitle = QCheckBox("自己的字幕"); self.fx_subtitle.setChecked(True)
+        for w in [self.erchuang, self.fx_sticker, self.fx_sfx, self.fx_speed,
+                  self.fx_zoom, self.fx_pip, self.fx_subtitle]: r126.addWidget(w)
+        lay.addLayout(r126)
+        r13 = QHBoxLayout()
+        self.save_dir = QLineEdit(); self.save_btn = QPushButton("选择目录")
+        self.save_btn.clicked.connect(lambda: self._pick(self.save_dir, None))
+        self.threads = QSpinBox(); self.threads.setRange(0, 16); self.threads.setValue(0)
+        for w in [QLabel("保存目录"), self.save_dir, self.save_btn, QLabel("线程数（0=自动）"), self.threads]: r13.addWidget(w)
+        lay.addLayout(r13)
+        r14 = QHBoxLayout()
+        self.start_btn = QPushButton("开始"); self.stop_btn = QPushButton("停止"); self.open_out = QPushButton("打开目录")
+        self.gen_count = QSpinBox(); self.gen_count.setRange(1, 1000); self.gen_count.setValue(3)
+        self.start_btn.clicked.connect(self._start); self.stop_btn.clicked.connect(self._stop)
+        self.open_out.clicked.connect(lambda: self._open(self.save_dir.text() or str(core.OUT)))
+        for w in [self.start_btn, self.stop_btn, self.open_out, QLabel("生成数量"), self.gen_count, QLabel("个")]: r14.addWidget(w)
+        lay.addLayout(r14)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); lay.addWidget(self.logw)
+        self.worker = None
+        if preset:
+            if preset.get("front_n") is not None: self.front_n.setValue(preset["front_n"])
+            if preset.get("tm_all"): self.tm_all.setChecked(True)
+            if preset.get("tm_count"): self.tm_count.setChecked(True)
+    def _pick(self, ed, tot):
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if not d: return
+        ed.setText(d)
+        if tot is not None:
+            try: tot.setText(f"总数：{len(core._dir_videos(d))}")
+            except Exception: pass
+    def _open(self, path):
+        if path: QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+    def _same_res(self):
+        try:
+            items = core.scan(self.mat_dir.text(), recursive=self.subfolder.isChecked())
+            info = core.probe(items[0]["path"]); w, h = int(info.get("width") or 1080), int(info.get("height") or 1920)
+            self.mat_res.setText(f"素材分辨率  {w}*{h}"); self._same = (w, h); self.logw.append(f"已按素材分辨率设置：{w}*{h}")
+        except Exception as e: self.logw.append(f"读取素材分辨率失败：{e}")
+    def _gpu_check(self):
+        try:
+            ok = core._nvenc_ok()
+            self.logw.append("本机显卡加速可用（h264_nvenc，真机编码测试通过）" if ok else "本机未检测到 Nvidia 显卡加速，将自动用普通编码")
+        except Exception as e: self.logw.append(f"检测失败：{e}")
+    def opts(self):
+        w, h = getattr(self, "_same", None) or self.out_res.currentData()
+        tm = "range" if self.tm_range.isChecked() else ("audio" if self.tm_audio.isChecked() else ("count" if self.tm_count.isChecked() else "all"))
+        return {"mode": "batch_mix", "recursive": self.subfolder.isChecked(),
+            "duration_mode": "smart" if self.smart.isChecked() else ("percent" if self.dur_pct.isChecked() else "random"),
+            "dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "percent": self.percent.value(),
+            "start_strategy": "zero" if self.from_zero.isChecked() else ("front" if self.from_front.isChecked() else "random"),
+            "total_mode": tm, "total_min": self.total_min.value(), "total_max": self.total_max.value(),
+            "count_materials": self.count_mat.value(), "front_order": self.front_n.value(),
+            "segments_per_output": 3, "no_repeat": self.no_repeat.isChecked(), "stop_once": self.stop_once.isChecked(),
+            "intro_on": self.intro_chk.isChecked(), "intro_dir": self.intro_dir.text(), "intro_random": self.intro_combo.currentIndex() == 0,
+            "intro_included": self.intro_included.isChecked(), "intro_mix": self.intro_mix.isChecked(),
+            "outro_on": self.outro_chk.isChecked(), "outro_dir": self.outro_dir.text(), "outro_random": self.outro_combo.currentIndex() == 0,
+            "music_on": self.music_chk.isChecked(), "music_dir": self.music_dir.text(), "music_random": self.music_combo.currentIndex() == 0,
+            "audio_on": self.audio_chk.isChecked(), "audio_dir": self.audio_dir.text(), "audio_random": self.audio_combo.currentIndex() == 0,
+            "bgvol": self.bgvol.value(), "fgvol": self.fgvol.value(), "bg_fade": self.bg_fade.isChecked(), "fg_fade": self.fg_fade.isChecked(),
+            "clarity_mode": "fixed" if self.cl_fixed.isChecked() else "dynamic", "bitrate_kbps": self.bitrate.value(), "crf": self.crf.value(),
+            "transition": self.transition.currentData() if self.trans_on.isChecked() else "none", "fast_mode": self.fast.isChecked(),
+            "out_w": w, "out_h": h, "ratio": "9:16", "name_mode": self.name_mode.currentData(), "gpu": self.gpu.currentData(),
+            "flip": self.flip_mode.currentData() if self.flip_on.isChecked() else "none",
+            "smart_dedupe": True, "hook_first": True, "output_dir": self.save_dir.text() or None,
+            "product_price": self.prod_price.text().strip(), "selling_points": self.prod_points.text().strip(),
+            "audience": self.prod_audience.text().strip(),
+            "erchuang": self.erchuang.isChecked(), "fx_sticker": self.fx_sticker.isChecked(),
+            "fx_sfx": self.fx_sfx.isChecked(), "fx_speed": self.fx_speed.isChecked(),
+            "fx_zoom": self.fx_zoom.isChecked(), "fx_pip": self.fx_pip.isChecked(),
+            "fx_subtitle": self.fx_subtitle.isChecked()}
+    def _start(self):
+        if not self.mat_dir.text().strip(): self.logw.append("先选素材目录"); return
+        o = self.opts()
+        if o.get("output_dir"): core.OUT.mkdir(parents=True, exist_ok=True)
+        self.start_btn.setEnabled(False)
+        self.worker = MixWorker(self.mat_dir.text().strip(), o, self.gen_count.value(), self.threads.value(), self.title)
+        self.worker.line.connect(self.logw.append)
+        self.worker.done.connect(lambda n: (self.logw.append(f"导出完成，共{n}条"), self.start_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(e[-800:]), self.start_btn.setEnabled(True)))
+        self.worker.start()
+    def _stop(self):
+        if self.worker: self.worker.stop_flag = True; core.request_stop(); self.logw.append("已停止工作")
+
+
+
+class ReplaceInsertDialog(GlassDialog):
+    def __init__(self, parent):
+        super().__init__(parent); self.win = parent; self.setWindowTitle("替换插入混剪"); self.resize(760, 640)
+        lay = QVBoxLayout(self); form = QFormLayout()
+        def drow(label):
+            w = QWidget(); h = QHBoxLayout(w); e = QLineEdit(); b1 = QPushButton("选择目录"); b2 = QPushButton("打开目录")
+            b1.clicked.connect(lambda: self._pick(e)); b2.clicked.connect(lambda: self._open(e.text()))
+            h.addWidget(e); h.addWidget(b1); h.addWidget(b2); form.addRow(label, w); return e
+        self.main_dir = drow("主视频目录"); self.sub_dir = drow("副视频目录（可放图片）")
+        self.mode = QComboBox(); self.mode.addItems(["主副混剪（副叠加到主上）", "主副插入（主播到点插入副）", "主副混剪+插入"]); form.addRow("模式", self.mode)
+        def num(label, val, mx=600):
+            sp = QDoubleSpinBox(); sp.setRange(0, mx); sp.setValue(val); form.addRow(label, sp); return sp
+        self.sub_start = num("副视频从第几秒抽取", 0); self.sub_len = num("副视频每次抽取秒数", 2)
+        self.sub_gap = num("副视频间隔几秒抽取一次", 0); self.main_start = num("主视频从第几秒开始插入", 3)
+        self.main_len = num("主视频每次播放几秒后再次插入", 5); self.opacity = num("副视频透明度", 1.0, 1.0)
+        self.sub_effect = QComboBox(); self.sub_effect.addItems(["图片变大（缩放）", "图片左右移动"]); form.addRow("副图片效果", self.sub_effect)
+        self.out_dir = drow("保存目录"); self.count = QSpinBox(); self.count.setRange(1, 999); self.count.setValue(1); form.addRow("生成数量", self.count)
+        lay.addLayout(form)
+        btns = QHBoxLayout(); self.start_btn = QPushButton("开始"); self.start_btn.clicked.connect(self._start)
+        stop_btn = QPushButton("停止"); stop_btn.clicked.connect(lambda: (core.request_stop(), self._log("正在停止…")))
+        btns.addWidget(self.start_btn); btns.addWidget(stop_btn); lay.addLayout(btns)
+        self.log = QTextEdit(); self.log.setReadOnly(True); lay.addWidget(self.log)
+        self.worker = None
+    def _pick(self, e):
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if d: e.setText(d)
+    def _open(self, d):
+        if d and Path(d).exists(): os.startfile(d) if hasattr(os, "startfile") else None
+    def _log(self, t):
+        self.log.append(f"{time.strftime('%H时%M分%S秒')} [替换插入混剪] {t}")
+    def _start(self):
+        mains = core.scan(self.main_dir.text(), True) if self.main_dir.text() else []
+        subs = []
+        if self.sub_dir.text() and Path(self.sub_dir.text()).exists():
+            subs = [str(x) for x in sorted(Path(self.sub_dir.text()).iterdir()) if x.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".jpg", ".jpeg", ".png", ".webp")]
+        if not mains: self._log("主视频目录没有视频"); return
+        if not subs: self._log("副视频目录没有视频/图片"); return
+        self.start_btn.setEnabled(False); core.clear_stop()
+        o = self.win.options(); o.update({"op": "replace_insert", "ri_mode": ["overlay", "insert", "both"][self.mode.currentIndex()], "sub_start": self.sub_start.value(), "sub_len": self.sub_len.value(), "sub_gap": self.sub_gap.value(), "main_start": self.main_start.value(), "main_len": self.main_len.value(), "opacity": self.opacity.value(), "sub_effect": ["zoom", "move"][self.sub_effect.currentIndex()], "image_path": subs[0], "sub_paths": subs, "output_count": self.count.value()})
+        if self.out_dir.text(): o["output_dir"] = self.out_dir.text()
+        items = [{"path": m["path"]} for m in mains]
+        self.worker = Worker("op", items, o); self.worker.done.connect(self._done); self.worker.failed.connect(lambda e: (self._log(f"失败：{e}"), self.start_btn.setEnabled(True))); self.worker.start()
+    def _done(self, files):
+        self._log(f"导出成功，共 {len(files)} 个文件"); self.start_btn.setEnabled(True)
+
+class ModuleDialog(GlassDialog):
+    def __init__(self, parent, name, kind, value):
+        super().__init__(parent); self.setWindowTitle(name); self.resize(860, 620)
+        self.parent_main, self.name, self.kind, self.value = parent, name, kind, value
+        lay = QVBoxLayout(self); form = QFormLayout(); lay.addLayout(form)
+        self.mat_dir = QLineEdit(); b1 = QPushButton("选择目录"); b2 = QPushButton("打开目录"); self.mat_tot = QLabel("素材总数：")
+        b1.clicked.connect(self._pick_mat); b2.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.mat_dir.text())))
+        r = QHBoxLayout()
+        for w in [self.mat_dir, b1, b2, self.mat_tot]: r.addWidget(w)
+        form.addRow("素材目录：", r)
+        self.dur_min = QDoubleSpinBox(); self.dur_min.setRange(0.5, 600); self.dur_min.setValue(2)
+        self.dur_max = QDoubleSpinBox(); self.dur_max.setRange(0.5, 600); self.dur_max.setValue(3)
+        r = QHBoxLayout()
+        for w in [self.dur_min, QLabel("秒 到"), self.dur_max, QLabel("秒")]: r.addWidget(w)
+        form.addRow("每段时长：", r)
+        self.total_min = QSpinBox(); self.total_min.setRange(1, 3600); self.total_min.setValue(60)
+        self.total_max = QSpinBox(); self.total_max.setRange(1, 7200); self.total_max.setValue(118)
+        r = QHBoxLayout()
+        for w in [self.total_min, QLabel("秒 到"), self.total_max, QLabel("秒随机")]: r.addWidget(w)
+        form.addRow("成品时长：", r)
+        self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); form.addRow("画面比例：", self.ratio)
+        self.quality = QComboBox()
+        for lab, val in [("高清", "high"), ("标准", "standard"), ("快速", "fast"), ("小文件", "small")]: self.quality.addItem(lab, val)
+        self.quality.setCurrentIndex(1); form.addRow("清晰度：", self.quality)
+        self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self._pick_file(self.srt_path))
+        r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件：", r)
+        self.image_path = QLineEdit(); ib = QPushButton("选择"); ib.clicked.connect(lambda: self._pick_file(self.image_path))
+        r = QHBoxLayout(); r.addWidget(self.image_path); r.addWidget(ib); form.addRow("图片/音频文件：", r)
+        self.preset = QComboBox(); self.preset.setEditable(True)
+        _preset_opts = {"color_preset": [k for k in core.COLOR_PRESETS if not k.isascii()],
+                        "subtitle_style": list(core.SUBTITLE_STYLES),
+                        "preset_apply": [p["name"] for p in core.list_presets()],
+                        "keyframe_motion": ["推近", "拉远", "左移", "右移"],
+                        "speed": ["0.5", "0.75", "1.25", "1.5", "2"],
+                        "transition_pack": list(core.TRANSITIONS),
+                        "text_animation": core.TEXT_ANIMS,
+                        "sticker_overlay": ["右下", "左上", "右上", "左下", "居中", "顶部居中", "底部居中"],
+                        "pip_overlay": ["右下", "左上", "右上", "左下", "居中"],
+                        "canvas_fill": ["模糊背景", "镜像填充", "纯色填充", "白边填充", "黑边填充", "放大裁切"],
+                        "audio_waveform": ["线条波形", "柱状波形", "频谱柱状"],
+                        "volume_envelope": ["淡入淡出", "开头渐强", "结尾渐弱", "中间压低", "呼吸起伏", "整体放大", "整体减小"],
+                        "speed_curve": ["中间慢动作", "先慢后快", "先快后慢", "中间快进", "顿挫卡点", "全程慢动作", "全程快进"],
+                        "filter_pack": list(core.FILTER_PACK),
+                        "subtitle_animation": core.TEXT_ANIMS,
+                        "export_preset": list(core.EXPORT_PRESETS) + ["GIF动图", "仅音频MP3", "封面图"],
+                        "batch_export": ["竖屏+横屏+方形", "只竖屏", "竖屏+小红书", "全比例"],
+                        "beat_montage": ["90BPM", "100BPM", "120BPM", "140BPM", "160BPM"],
+                        "sfx_pack": ["叮咚提示", "扫过音效", "鼓点", "点击音", "弹出音", "成功音"],
+                        "template_apply": list(core.TEMPLATES),
+                        "white_balance": ["自动校正", "偏冷修正", "偏暖修正"],
+                        "cover_make": ["大字标题", "底部标题", "居中标题"],
+                        "mask_shape": ["圆形蒙版", "圆角矩形", "电影黑边", "左右竖条"],
+                        "video_denoise": ["轻度降噪", "中等降噪", "强力降噪"],
+                        "upscale": ["放大到1080", "放大到720", "放大到1440"],
+                        "frame_interpolate": ["补到60帧", "补到48帧"],
+                        "voice_change": ["萝莉音", "大叔音", "机器人", "电话音", "回声"],
+                        "audio_effect": ["混响", "空旷大厅", "浴室", "收音机", "低音增强", "高音明亮"],
+                        "region_mosaic": ["底部区域", "顶部区域", "中间区域", "全屏模糊"],
+                        "progress_bar": ["粉色进度条", "蓝色进度条", "白色进度条"],
+                        "rotate_flip": ["旋转90度", "旋转180度", "旋转270度", "水平镜像", "垂直翻转"]}
+        self.preset.addItems(_preset_opts.get(value, []))
+        self.param = QLineEdit(); self.param.setPlaceholderText("参数（如倍速/运镜方式，可空）")
+        r = QHBoxLayout(); r.addWidget(self.preset); r.addWidget(self.param)
+        form.addRow("预设/样式：", r)
+        self.save_dir = QLineEdit(); svb = QPushButton("选择目录"); svb.clicked.connect(lambda: self._pick_dir(self.save_dir))
+        r = QHBoxLayout(); r.addWidget(self.save_dir); r.addWidget(svb); form.addRow("保存目录：", r)
+        r = QHBoxLayout()
+        self.start_btn = QPushButton("开始"); self.stop_btn = QPushButton("停止"); self.stop_btn.setEnabled(False)
+        self.open_btn = QPushButton("打开目录"); self.gen_count = QSpinBox(); self.gen_count.setRange(1, 1000); self.gen_count.setValue(1)
+        self.start_btn.clicked.connect(self._start); self.stop_btn.clicked.connect(self._stop)
+        self.open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.save_dir.text() or str(core.OUT))))
+        for w in [self.start_btn, self.stop_btn, self.open_btn, QLabel("生成数量"), self.gen_count, QLabel("个")]: r.addWidget(w)
+        lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); lay.addWidget(self.logw)
+        self.worker = None
+    def _pick_mat(self):
+        d = QFileDialog.getExistingDirectory(self, "选择素材目录")
+        if d: self.mat_dir.setText(d); self.mat_tot.setText(f"素材总数：{len(core._dir_videos(d))}")
+    def _pick_dir(self, ed):
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if d: ed.setText(d)
+    def _pick_file(self, ed):
+        f, _ = QFileDialog.getOpenFileName(self, "选择文件")
+        if f: ed.setText(f)
+    def _start(self):
+        if not self.mat_dir.text().strip(): self.logw.append("先选素材目录"); return
+        core.clear_stop(); self.start_btn.setEnabled(False); self.stop_btn.setEnabled(True)
+        self.worker = Worker("scan", self.mat_dir.text().strip(), "导入")
+        self.worker.done.connect(self._scanned); self.worker.failed.connect(self._failed); self.worker.stopped.connect(self._stopped)
+        self.worker.start()
+    def _scanned(self, items):
+        o = self.parent_main.options()
+        o.update({"dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "total_min": self.total_min.value(),
+                  "total_max": self.total_max.value(), "ratio": self.ratio.currentText(), "quality": self.quality.currentData(),
+                  "srt_path": self.srt_path.text().strip(), "image_path": self.image_path.text().strip(),
+                  "output_dir": self.save_dir.text().strip(), "output_count": self.gen_count.value(),
+                  "preset": self.preset.currentText().strip(), "param": self.param.text().strip()})
+        if self.kind == "op": o["op"] = self.value
+        if o.get("op") in ("storyboard_folders", "simple_synth", "quick_synth2"): o["image_path"] = self.mat_dir.text().strip()
+        else: o["mode"] = self.value
+        payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in items], "options": o}
+        self.worker = Worker("op" if self.kind == "op" else "export", payload, self.name)
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"导出完成，共 {len(files)} 个文件"), self._reset()))
+        self.worker.failed.connect(self._failed); self.worker.stopped.connect(self._stopped)
+        self.worker.start()
+    def _stop(self):
+        core.request_stop(); self.logw.append("正在停止…")
+    def _reset(self): self.start_btn.setEnabled(True); self.stop_btn.setEnabled(False)
+    def _failed(self, e): self.logw.append(f"失败：{e}"); self._reset()
+    def _stopped(self): self.logw.append("已停止工作"); self._reset()
+
+class UpdateWorker(QThread):
+    result = Signal(object)  # evaluate 结果 dict，或 None（网络失败/清单坏）
+    def run(self):
+        try:
+            self.result.emit(update_check.check())
+        except Exception:
+            self.result.emit(None)
+
+
+# ---------------- 软件内更新下载（不跳网页） ----------------
+# 多源加速：镜像1 ghfast / 镜像2 gh-proxy / GitHub 直连，测速选最快，慢了自动切源续传
+_MIRROR_PREFIXES = ["https://ghfast.top/", "https://gh-proxy.com/"]
+
+def source_label(url):
+    u = str(url)
+    if "gitee.com" in u: return "国内源"
+    if "ghfast.top" in u: return "镜像1"
+    if "gh-proxy.com" in u: return "镜像2"
+    if "github.com" in u or "githubusercontent.com" in u: return "直连"
+    return "加速源"
+
+def expand_download_urls(urls):
+    """把单个/多个下载地址展开成多源列表：识别出 GitHub 原始地址后补齐镜像+直连。
+    已给的顺序优先，去重；非 GitHub 地址原样返回。"""
+    if isinstance(urls, str):
+        urls = [urls]
+    urls = [str(u).strip() for u in (urls or []) if str(u).strip()]
+    canonical = ""
+    for u in urls:
+        i = u.find("https://github.com/")
+        if i >= 0:
+            canonical = u[i:]; break
+    out = list(urls)
+    if canonical:
+        for cand in [p + canonical for p in _MIRROR_PREFIXES] + [canonical]:
+            if cand not in out:
+                out.append(cand)
+    seen = set(); dedup = []
+    for u in out:
+        if u not in seen:
+            seen.add(u); dedup.append(u)
+    return dedup
+
+def _probe_source(url, timeout=5, probe_bytes=65536):
+    """Range 请求前 64KB 计时，返回速度 B/s；失败返回 None。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"hunjian/{APP_VERSION} updater",
+        "Range": f"bytes=0-{probe_bytes - 1}"})
+    t0 = time.time(); got = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            while got < probe_bytes:
+                buf = resp.read(min(16384, probe_bytes - got))
+                if not buf:
+                    break
+                got += len(buf)
+    except Exception:
+        return None
+    dt = max(time.time() - t0, 0.001)
+    return got / dt if got else None
+
+def rank_sources(urls, probe_timeout=5):
+    """并行测速后按速度降序排源；测速失败的排最后（保持原顺序兜底）。"""
+    if len(urls) <= 1:
+        return list(urls)
+    speeds = {}
+    def _run(u):
+        speeds[u] = _probe_source(u, timeout=probe_timeout)
+    threads = [threading.Thread(target=_run, args=(u,), daemon=True) for u in urls]
+    for th in threads: th.start()
+    for th in threads: th.join(probe_timeout + 2)
+    return sorted(urls, key=lambda u: (speeds.get(u) is None, -(speeds.get(u) or 0)))
+
+class _SlowSource(Exception):
+    pass
+
+def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
+                    max_retries=12, source_cb=None, slow_bps=0.3 * 1024 * 1024,
+                    slow_seconds=20, probe=True):
+    """多源流式下载到 dest：测速选最快源，断点续传，慢/断自动切源。
+    url 可为单个地址或地址列表（update.json 的 download_urls）。
+    progress_cb(done, total, speed)；source_cb(label, switched) 报当前源/切换。
+    取消抛 InterruptedError（保留 .part）；全部源耗尽抛 IOError。"""
+    urls = expand_download_urls(url)
+    if not urls:
+        raise IOError("没有可用的下载地址")
+    dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    done = tmp.stat().st_size if tmp.exists() else 0
+    total = 0; last_err = None
+    ordered = rank_sources(urls) if probe else list(urls)
+    per_source_retries = max(1, max_retries // max(len(ordered), 1)) if len(ordered) > 1 else max_retries
+    for si, src in enumerate(ordered):
+        if source_cb:
+            source_cb(source_label(src), si > 0)
+        attempt = 0
+        while attempt <= per_source_retries:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+            headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
+            if done > 0:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(src, headers=headers)
+            samples = []  # (time, done) 滚动测速
+            slow_since = None; last_emit = 0.0
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    status = getattr(resp, "status", 200)
+                    if done > 0 and status == 200:
+                        done = 0  # 服务器不支持续传，从头来
+                    cr = resp.headers.get("Content-Range") or ""
+                    src_total = 0
+                    if "/" in cr:
+                        try: src_total = int(cr.rsplit("/", 1)[1])
+                        except Exception: pass
+                    if not src_total:
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        src_total = done + cl if status == 206 else cl
+                    if total and src_total and src_total != total:
+                        raise IOError(f"{source_label(src)}文件大小不一致，已跳过该源")
+                    total = src_total or total
+                    mode = "ab" if done > 0 and status == 206 else "wb"
+                    if mode == "wb":
+                        done = 0
+                    with open(tmp, mode) as f:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError("已取消下载（已下部分保留，下次自动续传）")
+                            buf = resp.read(chunk)
+                            if not buf:
+                                break
+                            f.write(buf); done += len(buf)
+                            now = time.time()
+                            samples.append((now, done))
+                            while samples and now - samples[0][0] > 5:
+                                samples.pop(0)
+                            span = now - samples[0][0] if samples else 0
+                            speed = (done - samples[0][1]) / span if span > 0.5 else 0
+                            if progress_cb and (now - last_emit >= 0.2 or (total and done >= total)):
+                                last_emit = now
+                                progress_cb(done, total, speed)
+                            # 慢速切源：滚动速度持续低于阈值 slow_seconds，且还有别的源
+                            if si < len(ordered) - 1 and span > 2:
+                                if speed < slow_bps:
+                                    if slow_since is None:
+                                        slow_since = now
+                                    elif now - slow_since >= slow_seconds:
+                                        raise _SlowSource(
+                                            f"{source_label(src)}速度过慢（{speed/1048576:.2f} MB/s），切换加速源")
+                                else:
+                                    slow_since = None
+                if total and done < total:
+                    raise IOError(f"连接中断，已下 {done}/{total} 字节，正在续传…")
+                if total and done != total:
+                    raise IOError(f"下载大小不一致：{done}/{total} 字节")
+                tmp.replace(dest)
+                return dest
+            except InterruptedError:
+                raise
+            except _SlowSource as e:
+                last_err = e
+                done = tmp.stat().st_size if tmp.exists() else 0
+                break  # 直接切下一个源续传
+            except Exception as e:
+                last_err = e; attempt += 1
+                done = tmp.stat().st_size if tmp.exists() else 0
+                if attempt > per_source_retries:
+                    break
+                if progress_cb:
+                    progress_cb(done, total, 0)
+                time.sleep(min(2 * attempt, 5))
+    raise IOError(f"下载失败（已试{len(ordered)}个源，已下 {done} 字节保留，下次点重试可续传）：{last_err}")
+
+def normalize_parts(parts):
+    """校验清单分片字段，返回 [{'url','size'}]；不合法的片丢弃。"""
+    out = []
+    for p in parts or []:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("url", "")).strip()
+        try:
+            size = int(p.get("size") or 0)
+        except Exception:
+            size = 0
+        if url and size > 0:
+            out.append({"url": url, "size": size})
+    return out
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for buf in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(buf)
+    return h.hexdigest()
+
+def download_parts(parts, dest, progress_cb=None, cancel_event=None,
+                   source_cb=None, sha256="", total_size=0, max_retries=6):
+    """Gitee 分片下载：逐片断点续传（dest.part1/.part2…），拼成完整包并校验。
+    进度按总大小报；source_cb 报「国内源 第N/M片」。
+    取消抛 InterruptedError（保留分片）；失败/校验不对抛 IOError（不产出 dest）。"""
+    parts = normalize_parts(parts)
+    if not parts:
+        raise IOError("清单没有可用的分片")
+    dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
+    total = int(total_size or 0) or sum(p["size"] for p in parts)
+    if sum(p["size"] for p in parts) != total:
+        raise IOError("分片大小之和与清单总大小不一致")
+    done_before = 0
+    for i, part in enumerate(parts, 1):
+        if source_cb:
+            source_cb(f"国内源 第{i}/{len(parts)}片", i > 1)
+        part_path = dest.with_suffix(dest.suffix + f".part{i}")
+        expected = part["size"]
+        if part_path.exists() and part_path.stat().st_size > expected:
+            part_path.unlink()  # 超长必是坏片，重下
+        attempt = 0; last_err = None
+        while not (part_path.exists() and part_path.stat().st_size == expected):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("已取消下载（已下分片保留，下次自动续传）")
+            done = part_path.stat().st_size if part_path.exists() else 0
+            headers = {"User-Agent": f"hunjian/{APP_VERSION} updater"}
+            if done > 0:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(part["url"], headers=headers)
+            samples = []; last_emit = 0.0
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    status = getattr(resp, "status", 200)
+                    mode = "ab" if done > 0 and status == 206 else "wb"
+                    if mode == "wb":
+                        done = 0
+                    with open(part_path, mode) as f:
+                        while done < expected:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError("已取消下载（已下分片保留，下次自动续传）")
+                            buf = resp.read(min(65536, expected - done))
+                            if not buf:
+                                break
+                            f.write(buf); done += len(buf)
+                            now = time.time()
+                            samples.append((now, done))
+                            while samples and now - samples[0][0] > 5:
+                                samples.pop(0)
+                            span = now - samples[0][0] if samples else 0
+                            speed = (done - samples[0][1]) / span if span > 0.5 else 0
+                            if progress_cb and (now - last_emit >= 0.2 or done >= expected):
+                                last_emit = now
+                                progress_cb(done_before + done, total, speed)
+                if done != expected:
+                    raise IOError(f"第{i}片连接中断，已下 {done}/{expected} 字节，正在续传…")
+            except InterruptedError:
+                raise
+            except Exception as e:
+                last_err = e; attempt += 1
+                if getattr(e, "code", None) in (403, 404):
+                    raise IOError(f"国内源第{i}/{len(parts)}片下载失败：{last_err}")
+                if attempt > max_retries:
+                    raise IOError(f"国内源第{i}/{len(parts)}片下载失败：{last_err}")
+                time.sleep(min(2 * attempt, 5))
+        if progress_cb:
+            progress_cb(done_before + expected, total, 0)
+        done_before += expected
+    # 拼接 + sha256 校验：先拼到临时文件，校验通过才落到 dest
+    assembling = dest.with_suffix(dest.suffix + ".assembling")
+    h = hashlib.sha256(); written = 0
+    with open(assembling, "wb") as out:
+        for i in range(1, len(parts) + 1):
+            part_path = dest.with_suffix(dest.suffix + f".part{i}")
+            with open(part_path, "rb") as f:
+                for buf in iter(lambda: f.read(1024 * 1024), b""):
+                    out.write(buf); h.update(buf); written += len(buf)
+    if written != total:
+        assembling.unlink(missing_ok=True)
+        raise IOError(f"拼接大小不一致：{written}/{total} 字节，不安装")
+    if sha256 and h.hexdigest().lower() != str(sha256).strip().lower():
+        assembling.unlink(missing_ok=True)
+        raise IOError("安装包 sha256 校验不对，不安装")
+    assembling.replace(dest)
+    for i in range(1, len(parts) + 1):
+        dest.with_suffix(dest.suffix + f".part{i}").unlink(missing_ok=True)
+    return dest
+
+def download_update(url, dest, progress_cb=None, cancel_event=None, source_cb=None,
+                    parts=None, sha256="", total_size=0):
+    """更新包下载入口：有分片先走国内源分片，失败自动回退整包多源。"""
+    parts = normalize_parts(parts)
+    urls = expand_download_urls(url) if url else []
+    if parts:
+        try:
+            return download_parts(parts, dest, progress_cb=progress_cb,
+                                  cancel_event=cancel_event, source_cb=source_cb,
+                                  sha256=sha256, total_size=total_size)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            if not urls:
+                raise
+            if source_cb:
+                source_cb("整包源", True)
+            try:
+                result = stream_download(urls, dest, progress_cb=progress_cb,
+                                         cancel_event=cancel_event, source_cb=source_cb)
+            except InterruptedError:
+                raise
+            except Exception as e2:
+                raise IOError(f"国内源分片失败（{e}）；整包下载也失败：{e2}")
+    elif urls:
+        result = stream_download(urls, dest, progress_cb=progress_cb,
+                                 cancel_event=cancel_event, source_cb=source_cb)
+    else:
+        raise IOError("没有可用的下载地址")
+    if sha256 and _sha256_file(dest).lower() != str(sha256).strip().lower():
+        Path(dest).unlink(missing_ok=True)
+        raise IOError("安装包 sha256 校验不对，不安装")
+    return result
+
+def verify_exe(path):
+    """校验 exe 安装包：PE 头 MZ 且大小>0，返回字节数；坏包抛异常。"""
+    path = Path(path)
+    size = path.stat().st_size
+    if size <= 0:
+        raise IOError("安装包为空，请重新下载")
+    with open(path, "rb") as f:
+        if f.read(2) != b"MZ":
+            raise IOError("安装包损坏（不是有效的 exe），请重新下载")
+    return size
+
+def verify_package(path):
+    """按扩展名校验更新包：.exe 走 PE 头校验，其余走 zip 校验。"""
+    if str(path).lower().endswith(".exe"):
+        return verify_exe(path)
+    return verify_zip(path)
+
+def verify_zip(path):
+    """校验 zip 可打开且无损坏条目，返回条目数；坏包抛异常。"""
+    with zipfile.ZipFile(path) as z:
+        bad = z.testzip()
+        if bad:
+            raise IOError(f"安装包损坏（{bad}），请重新下载")
+        return len(z.namelist())
+
+def extract_update(zip_path, out_dir):
+    """安全解压（防路径穿越），返回含 gui.py 的新版根目录。"""
+    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        for name in z.namelist():
+            target = (out_dir / name).resolve()
+            if not str(target).startswith(str(out_dir.resolve())):
+                raise IOError(f"安装包含非法路径：{name}")
+        z.extractall(out_dir)
+    for cand in [out_dir] + [d for d in out_dir.iterdir() if d.is_dir()]:
+        if (cand / "gui.py").exists():
+            return cand
+    return out_dir
+
+def write_update_script(new_dir, app_dir):
+    """生成 Windows 更新脚本：等旧进程退出后覆盖程序文件（不动用户数据目录）并重启。"""
+    script = Path(app_dir) / "updates" / "apply_update.bat"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "echo 正在更新，请勿关闭此窗口...",
+        ":wait",
+        f'tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
+        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json timeline_autosave.json ui_state.json tutorial_done.json /R:3 /W:1 >nul',
+        "echo 更新完成，正在重启...",
+        f'start "" /D "{app_dir}" run.bat',
+        'del "%~f0"',
+    ]
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return script
+
+class _DownloadWorker(QThread):
+    progress = Signal(int, int, float)
+    source = Signal(str, bool)
+    done = Signal(str)
+    failed = Signal(str)
+    cancelled = Signal()
+    def __init__(self, url, dest, parts=None, sha256="", total_size=0):
+        super().__init__(); self.url, self.dest = url, dest
+        self.parts, self.sha256, self.total_size = parts, sha256, total_size
+        self.cancel_event = threading.Event()
+    def run(self):
+        try:
+            download_update(self.url, self.dest,
+                            progress_cb=lambda d, tot, sp: self.progress.emit(d, tot, sp),
+                            cancel_event=self.cancel_event,
+                            source_cb=lambda label, switched: self.source.emit(label, switched),
+                            parts=self.parts, sha256=self.sha256, total_size=self.total_size)
+            verify_package(self.dest)
+            self.done.emit(str(self.dest))
+        except InterruptedError:
+            self.cancelled.emit()
+        except Exception as e:
+            self.failed.emit(str(e))
+
+class UpdateDownloadDialog(GlassDialog):
+    """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
+    def __init__(self, parent, url, version, parts=None, sha256="", total_size=0):
+        super().__init__(parent)
+        self.urls = expand_download_urls(url) if url else []
+        self.url = self.urls[0] if self.urls else ""
+        self.parts = normalize_parts(parts)
+        self.sha256, self.total_size = sha256, total_size
+        self.version = version
+        self.source_label_now = ""
+        self.setWindowTitle(f"下载新版本 v{version}"); self.resize(560, 300)
+        self.setWindowIcon(app_icon())
+        lay = QVBoxLayout(self)
+        self.info = QLabel(f"正在下载 v{version} 安装包…"); lay.addWidget(self.info)
+        self.bar = QProgressBar(); self.bar.setRange(0, 100); self.bar.setValue(0); lay.addWidget(self.bar)
+        self.detail = QLabel("准备中…"); lay.addWidget(self.detail)
+        row = QHBoxLayout()
+        self.cancel_btn = QPushButton("取消下载"); self.cancel_btn.clicked.connect(self._cancel)
+        self.retry_btn = QPushButton("重试"); self.retry_btn.setVisible(False); self.retry_btn.clicked.connect(self._start)
+        self.web_btn = QPushButton("打开网页下载"); self.web_btn.setVisible(False)
+        self.web_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
+        self.is_exe = self.url.rstrip("/").lower().endswith(".exe") or bool(self.parts)
+        self.apply_btn = QPushButton("立即安装" if self.is_exe else "解压并更新"); self.apply_btn.setObjectName("loginBtn")
+        self.apply_btn.setVisible(False); self.apply_btn.clicked.connect(self._apply)
+        for b in [self.cancel_btn, self.retry_btn, self.web_btn, self.apply_btn]: row.addWidget(b)
+        lay.addLayout(row)
+        self.worker = None; self.zip_path = None
+        QTimer.singleShot(100, self._start)
+    def _dest(self):
+        name = self.url.rstrip("/").rsplit("/", 1)[-1] or f"ai-batch-editor-v{self.version}-setup.exe"
+        if not name.lower().endswith((".zip", ".exe")): name += ".zip"
+        return BASE_DIR / "updates" / name
+    def _start(self):
+        self.retry_btn.setVisible(False); self.web_btn.setVisible(False); self.apply_btn.setVisible(False)
+        self.cancel_btn.setVisible(True); self.cancel_btn.setEnabled(True)
+        self.bar.setValue(0); self.info.setText(f"正在下载 v{self.version} 安装包…"); self.detail.setText("连接中…")
+        self.worker = _DownloadWorker(self.urls, self._dest(), parts=self.parts,
+                                      sha256=self.sha256, total_size=self.total_size)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.source.connect(self._on_source)
+        self.worker.done.connect(self._on_done)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.cancelled.connect(self._on_cancelled)
+        self.worker.start()
+    def _on_source(self, label, switched):
+        self.source_label_now = label
+        if label.startswith("国内源"):
+            self.info.setText(f"正在下载 v{self.version} 安装包（{label}）…")
+        elif switched:
+            self.info.setText(f"已切换加速源（{label}），继续下载 v{self.version}…")
+        else:
+            self.info.setText(f"正在下载 v{self.version} 安装包（{label}）…")
+    def _on_progress(self, done, total, speed):
+        mb = 1024 * 1024
+        src = f"　源：{self.source_label_now}" if self.source_label_now else ""
+        if total:
+            self.bar.setRange(0, 100); self.bar.setValue(int(done * 100 / total))
+            self.detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB　速度 {speed/mb:.1f} MB/s{src}")
+        else:
+            self.bar.setRange(0, 0)
+            self.detail.setText(f"已下载 {done/mb:.1f} MB　速度 {speed/mb:.1f} MB/s{src}")
+    def _on_done(self, path):
+        self.zip_path = Path(path)
+        self.bar.setRange(0, 100); self.bar.setValue(100)
+        self.info.setText("下载完成，安装包校验通过")
+        self.detail.setText(f"已保存到 {path}")
+        self.cancel_btn.setVisible(False); self.apply_btn.setVisible(True)
+    def _on_failed(self, err):
+        self.info.setText("下载失败")
+        self.detail.setText(f"{err}\n可重试，或打开网页手动下载。")
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+    def _on_cancelled(self):
+        self.info.setText("已取消下载"); self.detail.setText("")
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+    def _cancel(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel_event.set(); self.cancel_btn.setEnabled(False); self.info.setText("正在取消…")
+        else:
+            self.reject()
+    def _apply(self):
+        if self.is_exe:
+            if not sys.platform.startswith("win"):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.zip_path).parent)))
+                QMessageBox.information(self, "已下载", f"安装包已下载到 {self.zip_path}，请在 Windows 上运行安装。")
+                self.accept(); return
+            if QMessageBox.question(self, "立即安装",
+                    "将退出软件并打开安装向导，按提示下一步即可（卡密和素材不动）。确定安装吗？") != QMessageBox.Yes:
+                return
+            subprocess.Popen([str(self.zip_path)], cwd=str(Path(self.zip_path).parent))
+            self.accept(); QApplication.quit(); return
+        try:
+            out_dir = BASE_DIR / "updates" / f"v{self.version}"
+            if out_dir.exists(): shutil.rmtree(out_dir)
+            new_dir = extract_update(self.zip_path, out_dir)
+        except Exception as e:
+            QMessageBox.warning(self, "解压失败", f"解压失败：{e}"); return
+        if not sys.platform.startswith("win"):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(new_dir)))
+            QMessageBox.information(self, "已解压", f"新版已解压到 {new_dir}，请手动覆盖旧版目录。")
+            self.accept(); return
+        if QMessageBox.question(self, "解压并更新",
+                "将退出软件，自动把新版覆盖到当前目录（素材/输出/缓存不动）并重启。确定更新吗？") != QMessageBox.Yes:
+            return
+        script = write_update_script(new_dir, BASE_DIR)
+        subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        self.accept(); QApplication.quit()
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel_event.set(); self.worker.wait(3000)
+        super().closeEvent(event)
+
+# ---------------- 新手教学引导 ----------------
+def tutorial_done():
+    try:
+        return bool(json.loads((BASE_DIR / "tutorial_done.json").read_text(encoding="utf-8")).get("done"))
+    except Exception:
+        return False
+
+def mark_tutorial_done():
+    try:
+        (BASE_DIR / "tutorial_done.json").write_text(json.dumps({"done": True}), encoding="utf-8")
+    except Exception:
+        pass
+
+class TutorialOverlay(QWidget):
+    """新手村教学：半透明遮罩+黄色高亮描边+白色气泡卡，分关卡引导。"""
+    finished = Signal()
+    STEPS = [
+        ("自动剪辑", "按亮起来的「简易混剪」，选你自己的影片，就会自己剪好。\n卡住了吗？看亮起来的地方，或按「我来示范」。"),
+        ("选素材", "按亮起来的「选择文件夹导入」，把装着影片的文件夹选进来，素材会自动列好。"),
+        ("开始工作", "素材和设置都好了，就按亮起来的「开始工作」，等它剪完，成片在输出文件夹里。"),
+        ("更新与卡密", "「检查更新」在右上角，有新版会在软件里下载安装；窗口标题栏能看到卡密到期时间和剩余天数。"),
+    ]
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win; self.step = 0; self._flash = 0
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setGeometry(win.rect())
+        self.bubble = QFrame(self)
+        self.bubble.setStyleSheet(
+            "QFrame{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5e0a12,stop:0.55 #8f1220,stop:1 #a31621);border-radius:20px;border:1px solid rgba(255,205,110,245);}"
+            "QLabel{color:#ffe9c4;background:transparent;border:none;}"
+            "QPushButton#demoBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #e8452c,stop:0.5 #c0272d,stop:1 #8f1220);border:1px solid rgba(255,217,138,245);"
+            "color:#ffe9c4;font-size:17px;font-weight:bold;border-radius:14px;padding:10px 26px;border:none;}"
+            "QPushButton#skipBtn{background:transparent;color:#ffd98a;border:none;font-size:14px;}"
+            "QPushButton#nextBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #a31621,stop:1 #6e0a16);color:#ffe9c4;font-size:15px;font-weight:bold;"
+            "border-radius:14px;padding:10px 20px;border:1px solid rgba(255,205,110,240);}")
+        lay = QVBoxLayout(self.bubble); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
+        head = QHBoxLayout()
+        self.level_circle = QLabel("1"); self.level_circle.setFixedSize(40, 40); self.level_circle.setAlignment(Qt.AlignCenter)
+        self.level_circle.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #e8452c,stop:1 #8f1220);color:#ffe9c4;font-size:20px;font-weight:bold;border-radius:20px;border:1px solid rgba(255,217,138,245);")
+        head.addWidget(self.level_circle)
+        self.title = QLabel("新手村 第1关：自动剪辑")
+        self.title.setStyleSheet("font-size:21px;font-weight:bold;color:#ffd98a;")
+        head.addWidget(self.title); head.addStretch()
+        lay.addLayout(head)
+        self.stars = QLabel("☆ ☆ ☆ ☆ ☆"); self.stars.setStyleSheet("font-size:17px;color:#e8b34b;")
+        lay.addWidget(self.stars)
+        self.desc = QLabel(""); self.desc.setWordWrap(True); self.desc.setStyleSheet("font-size:16px;")
+        lay.addWidget(self.desc)
+        row = QHBoxLayout()
+        self.demo_btn = QPushButton("我来示范"); self.demo_btn.setObjectName("demoBtn")
+        self.demo_btn.clicked.connect(self._demo)
+        self.skip_btn = QPushButton("跳过教学"); self.skip_btn.setObjectName("skipBtn")
+        self.skip_btn.clicked.connect(self._finish)
+        self.next_btn = QPushButton("下一步"); self.next_btn.setObjectName("nextBtn")
+        self.next_btn.clicked.connect(self._next)
+        row.addWidget(self.demo_btn); row.addWidget(self.skip_btn); row.addStretch(); row.addWidget(self.next_btn)
+        lay.addLayout(row)
+        self.bubble.setFixedWidth(480)
+        self._flash_timer = QTimer(self); self._flash_timer.timeout.connect(self._flash_tick)
+        win.installEventFilter(self)
+    def eventFilter(self, obj, event):
+        if obj is self.win and event.type() == QEvent.Resize:
+            self.setGeometry(self.win.rect()); self._place_bubble()
+        return super().eventFilter(obj, event)
+    def _target(self):
+        w = self.win
+        if self.step == 0:
+            return getattr(w, "card_btns", {}).get("简易混剪")
+        if self.step == 1:
+            return getattr(w, "pick_btn", None)
+        if self.step == 2:
+            return getattr(w, "go_btn", None)
+        return getattr(w, "update_btn", None)
+    def _target_rect(self):
+        t = self._target()
+        if t is None or not t.isVisible():
+            return None
+        return QRect(t.mapTo(self.win, QPoint(0, 0)), t.size())
+    def show_step(self, i):
+        self.step = i
+        if i == 0:
+            self.win.set_cat("mix")  # 简易混剪在合成与混剪分类里，先切过去让它亮出来
+        name, desc = self.STEPS[i]
+        self.level_circle.setText(str(i + 1))
+        self.title.setText(f"新手村 第{i + 1}关：{name}")
+        self.stars.setText(" ".join("★" if k < i else "☆" for k in range(5)))
+        self.desc.setText(desc)
+        self.next_btn.setText("完成" if i == len(self.STEPS) - 1 else "下一步")
+        self.setGeometry(self.win.rect())
+        self.show(); self.raise_()
+        QTimer.singleShot(50, self._place_bubble)
+        self.update()
+    def _place_bubble(self):
+        self.bubble.adjustSize()
+        bw, bh = self.bubble.width(), self.bubble.height()
+        rect = self._target_rect()
+        if rect is None:
+            x, y = (self.width() - bw) // 2, (self.height() - bh) // 2
+        else:
+            x = min(max(rect.x(), 16), max(self.width() - bw - 16, 16))
+            y = rect.bottom() + 18
+            if y + bh > self.height() - 16:
+                y = rect.top() - bh - 18
+            y = min(max(y, 16), max(self.height() - bh - 16, 16))
+        self.bubble.move(x, y)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(self.rect(), QColor(58, 4, 10, 130))
+        rect = self._target_rect()
+        if rect is not None:
+            hl = rect.adjusted(-6, -6, 6, 6)
+            # 高亮处挖亮：先清遮罩再描黄边+小箭头
+            painter.setCompositionMode(QPainter.CompositionMode_Clear)
+            painter.fillRect(hl, Qt.transparent)
+            painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            pen = QPen(QColor("#ffd400"), 4 if self._flash % 2 == 0 else 7)
+            painter.setPen(pen); painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(hl, 14, 14)
+            cx = hl.center().x()
+            painter.setBrush(QColor("#ffd400")); painter.setPen(Qt.NoPen)
+            painter.drawPolygon([QPoint(cx - 12, hl.bottom() + 16), QPoint(cx + 12, hl.bottom() + 16), QPoint(cx, hl.bottom() + 4)])
+        painter.end()
+    def _demo(self):
+        if self.step == 1:
+            # 打开文件夹选择框演示，取消即回（选了也不真导入）
+            QFileDialog.getExistingDirectory(self.win, "选择素材文件夹（教学示范，取消即可）")
+            self.desc.setText("就是这样选文件夹。选好后素材会自动导入，点「下一步」继续。")
+            self.raise_(); self._place_bubble(); self.update()
+            return
+        self.desc.setText("看亮起来的地方，就是这一步要按的按钮。点「下一步」继续。")
+        self._flash = 0
+        self._flash_timer.start(220)
+    def _flash_tick(self):
+        self._flash += 1
+        self.update()
+        if self._flash >= 6:  # 闪烁3次
+            self._flash_timer.stop(); self._flash = 0; self.update()
+    def _next(self):
+        if self.step >= len(self.STEPS) - 1:
+            self._finish(); return
+        self.show_step(self.step + 1)
+    def _finish(self):
+        mark_tutorial_done()
+        self._flash_timer.stop()
+        self.win.removeEventFilter(self)
+        self.hide(); self.deleteLater()
+        self.finished.emit()
+
+
+# ---------------- 剪辑进度面板（阶段清单式） ----------------
+# 日志关键词 → 阶段映射（只前进不后退）：
+#   0 听素材在说什么：准备素材/转写/识别/ASR
+#   1 挑句子组装：入池/选段/组装/句子
+#   2 剪辑合成：合成/导出第/渲染/编码
+#   3 检查成片：质检/自检/QC
+#   4 整理好给你看：导出完成（done 时置满）
+_STAGE_KEYWORDS = [
+    (0, ("准备素材", "转写", "识别", "ASR", "听素材")),
+    (1, ("入池", "选段", "组装", "句子", "挑句")),
+    (2, ("合成", "导出第", "渲染", "编码", "剪辑中")),
+    (3, ("质检", "自检", "QC", "检查成片")),
+    (4, ("导出完成",)),
+]
+def stage_for_log(text):
+    hit = None
+    for idx, words in _STAGE_KEYWORDS:
+        if any(w in text for w in words):
+            hit = idx
+    return hit
+
+class ProgressPanel(GlassDialog):
+    """阶段清单进度：当前转圈高亮、完成打勾、未到置灰；计时+停下来。"""
+    STAGES = ["听素材在说什么", "挑句子组装", "剪辑合成", "检查成片（质检）", "整理好给你看"]
+    SPIN = "◐◓◑◒"
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win; self.stage = 0; self.done_all = False
+        self.start_ts = time.time(); self.last_log_ts = time.time(); self._spin_i = 0
+        self.setWindowTitle("正在帮你剪…"); self.resize(520, 460)
+        self.setWindowIcon(app_icon())
+        lay = QVBoxLayout(self); lay.setContentsMargins(28, 24, 28, 24); lay.setSpacing(10)
+        title = QLabel("正在帮你剪…"); title.setStyleSheet("font-size:26px;font-weight:bold;color:#ffd98a;")
+        lay.addWidget(title)
+        sub = QLabel("剪好之后，这个画面会自己换，不用一直看着")
+        sub.setStyleSheet("font-size:15px;color:#ffd9a8;"); lay.addWidget(sub)
+        self.rows = []
+        for name in self.STAGES:
+            lab = QLabel(name); lab.setStyleSheet("font-size:19px;color:rgba(255,233,196,165);padding:6px 0;")
+            lay.addWidget(lab); self.rows.append(lab)
+        seg = QHBoxLayout(); seg.setSpacing(6)
+        self.segs = []
+        for _ in self.STAGES:
+            f = QFrame(); f.setFixedHeight(10)
+            f.setStyleSheet("background:rgba(94,10,18,200);border:1px solid rgba(255,205,110,200);border-radius:5px;")
+            seg.addWidget(f); self.segs.append(f)
+        lay.addLayout(seg)
+        self.stall = QLabel("已经1分钟没有新进度，不一定是卡住。这一步要处理的东西比较多，电脑要算比较久。")
+        self.stall.setWordWrap(True); self.stall.setStyleSheet("font-size:14px;color:#ffd98a;")
+        self.stall.setVisible(False); lay.addWidget(self.stall)
+        self.elapsed = QLabel("已经过了 0:00"); self.elapsed.setStyleSheet("font-size:16px;color:#ffe9c4;")
+        lay.addWidget(self.elapsed)
+        hint = QLabel("影片越长，要等越久"); hint.setStyleSheet("font-size:14px;color:rgba(255,233,196,190);")
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        self.stop_btn = QPushButton("停下来"); self.stop_btn.clicked.connect(self._stop)
+        self.stop_btn.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #a31621,stop:1 #6e0a16);color:#ffe9c4;font-size:16px;font-weight:bold;border-radius:16px;padding:10px 26px;border:1px solid rgba(255,205,110,240);")
+        self.open_btn = QPushButton("打开输出文件夹"); self.open_btn.setVisible(False)
+        self.open_btn.clicked.connect(lambda: self.win.open_out())
+        self.close_btn = QPushButton("关掉"); self.close_btn.setVisible(False)
+        self.close_btn.clicked.connect(self.accept)
+        row.addWidget(self.stop_btn); row.addWidget(self.open_btn); row.addWidget(self.close_btn); row.addStretch()
+        lay.addLayout(row)
+        self._timer = QTimer(self); self._timer.timeout.connect(self._tick); self._timer.start(250)
+        self._render()
+    def _render(self):
+        for i, lab in enumerate(self.rows):
+            if self.done_all or i < self.stage:
+                lab.setText(f"✓　{self.STAGES[i]}")
+                lab.setStyleSheet("font-size:19px;color:#ffd98a;font-weight:bold;padding:6px 0;")
+            elif i == self.stage:
+                lab.setText(f"{self.SPIN[self._spin_i % len(self.SPIN)]}　{self.STAGES[i]}")
+                lab.setStyleSheet("font-size:19px;color:#ffd98a;font-weight:bold;padding:6px 0;")
+            else:
+                lab.setText(f"○　{self.STAGES[i]}")
+                lab.setStyleSheet("font-size:19px;color:rgba(255,233,196,165);padding:6px 0;")
+        for i, f in enumerate(self.segs):
+            filled = self.done_all or i < self.stage
+            current = (not self.done_all) and i == self.stage
+            color = "rgba(232,179,75,240)" if filled else ("rgba(232,69,44,240)" if current else "rgba(94,10,18,200)")
+            f.setStyleSheet(f"background:{color};border-radius:5px;")
+    def _tick(self):
+        self._spin_i += 1
+        sec = int(time.time() - self.start_ts)
+        self.elapsed.setText(f"已经过了 {sec // 60}:{sec % 60:02d}")
+        if not self.done_all and time.time() - self.last_log_ts > 60:
+            self.stall.setVisible(True)
+        self._render()
+    def on_log(self, text):
+        self.last_log_ts = time.time(); self.stall.setVisible(False)
+        hit = stage_for_log(str(text))
+        if hit is not None and hit > self.stage and hit < len(self.STAGES) - 1:
+            self.stage = hit; self._render()
+    def finish_ok(self, files):
+        self.done_all = True; self.stage = len(self.STAGES) - 1
+        self._timer.stop(); self._render()
+        sec = int(time.time() - self.start_ts)
+        self.elapsed.setText(f"剪好了，共 {len(files)} 个文件，用了 {sec // 60}:{sec % 60:02d}")
+        self.stop_btn.setVisible(False); self.open_btn.setVisible(True); self.close_btn.setVisible(True)
+    def finish_msg(self, msg):
+        self._timer.stop()
+        self.elapsed.setText(msg)
+        self.stop_btn.setVisible(False); self.close_btn.setVisible(True)
+    def _stop(self):
+        self.stop_btn.setEnabled(False); self.stop_btn.setText("正在停…")
+        self.win.stop_work()
+
+# ---------------- 语音识别模型缺失提示 ----------------
+def asr_model_missing():
+    asr = BASE_DIR / "asr"
+    return not ((asr / "model.int8.onnx").exists() and (asr / "tokens.txt").exists())
+
+def _cloud_cfg():
+    try:
+        return json.loads((BASE_DIR / "cloud_config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+class _ModelDownloadWorker(QThread):
+    progress = Signal(int, int, float)
+    done = Signal(str)
+    failed = Signal(str)
+    def __init__(self, url, dest):
+        super().__init__(); self.url, self.dest = url, dest
+        self.cancel_event = threading.Event()
+    def run(self):
+        try:
+            stream_download(self.url, self.dest,
+                            progress_cb=lambda d, tot, sp: self.progress.emit(d, tot, sp),
+                            cancel_event=self.cancel_event)
+            if str(self.dest).lower().endswith(".zip"):
+                extract_update(self.dest, BASE_DIR / "asr_tmp")
+                # 把解出的 model/tokens 归位到 asr/
+                asr = BASE_DIR / "asr"; asr.mkdir(exist_ok=True)
+                for src in (BASE_DIR / "asr_tmp").rglob("*"):
+                    if src.name in ("model.int8.onnx", "tokens.txt"):
+                        shutil.copyfile(src, asr / src.name)
+                shutil.rmtree(BASE_DIR / "asr_tmp", ignore_errors=True)
+            if asr_model_missing():
+                raise IOError("下载完了但模型文件不完整，请联系作者")
+            self.done.emit(str(self.dest))
+        except Exception as e:
+            self.failed.emit(str(e))
+
+def check_model_on_start(win):
+    """模型随包带，正常不弹；缺失才弹友好提示。"""
+    if not asr_model_missing():
+        return
+    cfg = _cloud_cfg()
+    url = str(cfg.get("model_url") or "").strip()
+    size_mb = cfg.get("model_size_mb") or 0
+    dlg = GlassDialog(win); dlg.setWindowTitle("下载语音识别模型"); dlg.resize(520, 320)
+    lay = QVBoxLayout(dlg); lay.setContentsMargins(28, 24, 28, 24)
+    title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a;")
+    lay.addWidget(title)
+    size_text = f"约 {size_mb} MB，" if size_mb else ""
+    body = QLabel(f"软件要先听懂影片在说什么，才能自动剪。模型{size_text}只下载一次，"
+                  "之后识别都在这台电脑上完成，影片不会上传。")
+    body.setWordWrap(True); body.setStyleSheet("font-size:16px;color:#ffe9c4;")
+    lay.addWidget(body)
+    bar = QProgressBar(); bar.setRange(0, 100); bar.setVisible(False); lay.addWidget(bar)
+    detail = QLabel(""); lay.addWidget(detail)
+    row = QHBoxLayout()
+    later = QPushButton("先不要"); later.clicked.connect(dlg.reject)
+    dl = QPushButton("下载"); dl.setObjectName("loginBtn")
+    row.addWidget(later); row.addStretch(); row.addWidget(dl); lay.addLayout(row)
+    if not url:
+        detail.setText("模型下载地址还没配置。请联系作者拿模型包，解压后把 model.int8.onnx 和 tokens.txt 放进软件目录的 asr 文件夹，再重新打开软件。")
+        detail.setWordWrap(True); dl.setEnabled(False)
+    def _start():
+        dl.setEnabled(False); later.setEnabled(False); bar.setVisible(True)
+        name = url.rstrip("/").rsplit("/", 1)[-1] or "asr-model.zip"
+        worker = _ModelDownloadWorker(url, BASE_DIR / "updates" / name)
+        dlg._worker = worker
+        def _prog(done, total, speed):
+            mb = 1024 * 1024
+            if total:
+                bar.setValue(int(done * 100 / total))
+                detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB")
+        worker.progress.connect(_prog)
+        worker.done.connect(lambda _p: (detail.setText("模型下载完成，可以开始剪了"), dlg.accept()))
+        worker.failed.connect(lambda e: (detail.setText(f"下载失败：{e}"), dl.setEnabled(True), later.setEnabled(True)))
+        worker.start()
+    dl.clicked.connect(_start)
+    dlg.exec()
+
+# ---------------- 简单/完整模式状态 ----------------
+SIMPLE_CARDS = ["简易混剪", "替换插入混剪", "时间轴编辑", "字幕编辑",
+                "逐字稿剪辑", "剪口头禅", "自动配乐", "字幕选段",
+                "静音剪除", "长视频切片", "字幕生成校正", "主题成片", "无损快剪",
+                "转场大全", "文字动画", "滤镜大全", "模板套用", "卡点混剪",
+                "封面制作", "导出规格", "画布填充", "贴纸水印"]
+def load_ui_mode():
+    try:
+        mode = json.loads((BASE_DIR / "ui_state.json").read_text(encoding="utf-8")).get("mode")
+        if mode in ("simple", "full"):
+            return mode
+    except Exception:
+        pass
+    return "simple"  # 新手默认简单模式开局
+
+def save_ui_mode(mode):
+    try:
+        (BASE_DIR / "ui_state.json").write_text(json.dumps({"mode": mode}), encoding="utf-8")
+    except Exception:
+        pass
+
+class SettingsDialog(GlassDialog):
+    """设定弹窗：聚合更新/卡密/教学/模式/输出文件夹（原入口保留）。"""
+    def __init__(self, win):
+        super().__init__(win); self.win = win
+        self.setWindowTitle("设定"); self.resize(460, 420)
+        lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 22); lay.setSpacing(12)
+        title = QLabel("设定"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a;")
+        lay.addWidget(title)
+        lay.addWidget(QLabel(win._lic_text()))
+        _mk = masked_saved_key()
+        if _mk:
+            lay.addWidget(QLabel(f"当前卡密：{_mk}"))
+        def add_btn(text, fn):
+            b = QPushButton(text); b.setMinimumHeight(44); b.clicked.connect(fn); lay.addWidget(b); return b
+        add_btn("检查更新", lambda: (self.accept(), win.check_update(manual=True)))
+        add_btn("设备解绑", lambda: (self.accept(), win.device_unbind()))
+        add_btn("重看新手教学", lambda: (self.accept(), win.start_tutorial(force=True)))
+        mode_row = QHBoxLayout(); mode_row.addWidget(QLabel("界面模式："))
+        self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True)
+        self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True)
+        self.simple_btn.clicked.connect(lambda: self._set_mode("simple"))
+        self.full_btn.clicked.connect(lambda: self._set_mode("full"))
+        mode_row.addWidget(self.simple_btn); mode_row.addWidget(self.full_btn); mode_row.addStretch()
+        lay.addLayout(mode_row)
+        self._sync_mode()
+        add_btn("打开输出文件夹", lambda: win.open_out())
+        lay.addStretch()
+    def _sync_mode(self):
+        self.simple_btn.setChecked(self.win.ui_mode == "simple")
+        self.full_btn.setChecked(self.win.ui_mode == "full")
+    def _set_mode(self, mode):
+        self.win.apply_ui_mode(mode); self._sync_mode()
+
+
+# ---------------- 专业剪辑窗口（Editkin 同类功能，简体中文） ----------------
+class _FnWorker(QThread):
+    done = Signal(object); failed = Signal(str)
+    def __init__(self, fn):
+        super().__init__(); self.fn = fn
+    def run(self):
+        try: self.done.emit(self.fn())
+        except Exception as e: self.failed.emit(str(e))
+
+class MediaBinDialog(GlassDialog):
+    """素材库：已导入素材一览（时长/分辨率/帧率），双击用系统播放器打开。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("素材库"); self.resize(900, 560)
+        lay = QVBoxLayout(self)
+        items = getattr(parent, "items", []) or []
+        lay.addWidget(QLabel(f"已导入 {len(items)} 条素材（双击打开预览）"))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["文件名", "时长(秒)", "分辨率", "帧率", "路径"])
+        self.table.setColumnWidth(0, 260); self.table.setColumnWidth(4, 340)
+        for it in items:
+            row = self.table.rowCount(); self.table.insertRow(row)
+            vals = [it.get("name") or Path(it["path"]).name, f"{float(it.get('duration') or 0):.1f}",
+                    f"{it.get('width', 0)}x{it.get('height', 0)}", str(it.get("fps", "")), it["path"]]
+            for c, v in enumerate(vals): self.table.setItem(row, c, QTableWidgetItem(str(v)))
+        self.table.doubleClicked.connect(self._open)
+        lay.addWidget(self.table)
+        b = QPushButton("关闭"); b.clicked.connect(self.accept); lay.addWidget(b)
+    def _open(self, idx):
+        item = self.table.item(idx.row(), 4)
+        if item: QDesktopServices.openUrl(QUrl.fromLocalFile(item.text()))
+
+class ShortcutsDialog(GlassDialog):
+    """快捷键说明。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("快捷键"); self.resize(520, 480)
+        lay = QVBoxLayout(self)
+        text = QTextEdit(); text.setReadOnly(True)
+        text.setPlainText(
+            "主窗口\n"
+            "Ctrl+O  选择文件夹导入素材\n"
+            "Ctrl+T  打开时间轴编辑\n"
+            "Ctrl+E  开始工作（导出）\n"
+            "Esc     停止工作\n"
+            "Ctrl+1~7 切换功能分类\n\n"
+            "时间轴编辑\n"
+            "Ctrl+Z  撤销一步\n"
+            "Ctrl+S  保存工程\n"
+            "Ctrl+Enter 导出成片\n"
+            "Delete  删除选中片段\n\n"
+            "说明：时间轴每 15 秒自动保存恢复文件，"
+            "下次打开时间轴会自动恢复上次内容。")
+        lay.addWidget(text)
+        b = QPushButton("关闭"); b.clicked.connect(self.accept); lay.addWidget(b)
+
+class TimelineDialog(GlassDialog):
+    """可编辑时间轴：片段排序/删段/改起止/文字/调色/变速，文字轨，工程保存/打开，导出成片。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("时间轴编辑"); self.resize(980, 680)
+        self.parent_main = parent; self.history = []
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("时间轴片段（双击单元格改数值；上移/下移排序；撤销可回退一步）"))
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["素材文件", "开始(秒)", "结束(秒)", "片段文字", "调色预设", "倍速", "音量"])
+        self.table.setColumnWidth(0, 340); self.table.setColumnWidth(3, 200)
+        lay.addWidget(self.table)
+        r = QHBoxLayout()
+        for label, fn in [("添加素材", self._add), ("删除选中", self._del), ("复制片段", self._dup),
+                          ("上移", lambda: self._move(-1)), ("下移", lambda: self._move(1)), ("撤销", self._undo)]:
+            b = QPushButton(label); b.clicked.connect(fn); r.addWidget(b)
+        r.addStretch(); lay.addLayout(r)
+        lay.addWidget(QLabel("文字轨（整条成片时间轴上的字幕条）"))
+        self.texts = QTableWidget(0, 4)
+        self.texts.setHorizontalHeaderLabels(["文字", "开始(秒)", "结束(秒)", "位置(top/center/bottom)"])
+        self.texts.setColumnWidth(0, 420); self.texts.setMaximumHeight(130)
+        lay.addWidget(self.texts)
+        r = QHBoxLayout()
+        b = QPushButton("加文字"); b.clicked.connect(lambda: self._add_text()); r.addWidget(b)
+        b = QPushButton("删文字"); b.clicked.connect(lambda: self.texts.removeRow(self.texts.currentRow())); r.addWidget(b)
+        lay.addWidget(QLabel("音频轨（配乐/音效：文件、开始秒、音量）与贴纸轨（图片、开始、结束、位置）"))
+        self.audios = QTableWidget(0, 3); self.audios.setHorizontalHeaderLabels(["音频文件", "开始(秒)", "音量"])
+        self.audios.setColumnWidth(0, 420); self.audios.setMaximumHeight(80); lay.addWidget(self.audios)
+        self.stickers = QTableWidget(0, 4); self.stickers.setHorizontalHeaderLabels(["贴纸图片", "开始(秒)", "结束(秒)", "位置"])
+        self.stickers.setColumnWidth(0, 420); self.stickers.setMaximumHeight(80); lay.addWidget(self.stickers)
+        r2 = QHBoxLayout()
+        for label, fn in [("加音频轨", self._add_audio), ("删音频轨", lambda: self.audios.removeRow(self.audios.currentRow())),
+                          ("加贴纸轨", self._add_sticker), ("删贴纸轨", lambda: self.stickers.removeRow(self.stickers.currentRow()))]:
+            b = QPushButton(label); b.clicked.connect(fn); r2.addWidget(b)
+        r2.addStretch(); lay.addLayout(r2)
+        r.addWidget(QLabel("画面比例")); self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); r.addWidget(self.ratio)
+        r.addWidget(QLabel("转场")); self.trans = QComboBox()
+        self.trans.addItem("无", "none")
+        for lab, val in core.TRANSITIONS.items():
+            self.trans.addItem(lab, val)
+        r.addWidget(self.trans); r.addStretch(); lay.addLayout(r)
+        r = QHBoxLayout()
+        for label, fn in [("保存工程", self._save_project), ("打开工程", self._open_project),
+                          ("导出EditGraph", self._export_graph)]:
+            b = QPushButton(label); b.clicked.connect(fn); r.addWidget(b)
+        self.export_btn = QPushButton("导出成片"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn)
+        b = QPushButton("打开输出文件夹"); b.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(core.OUT)))); r.addWidget(b)
+        lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(120); lay.addWidget(self.logw)
+        for it in getattr(parent, "items", []) or []:
+            self._add_clip(it["path"])
+        # 自动保存/恢复（Editkin 工程恢复同类）
+        self._autosave_file = BASE_DIR / "timeline_autosave.json"
+        if self.table.rowCount() == 0 and self._autosave_file.exists():
+            try:
+                saved = json.loads(self._autosave_file.read_text(encoding="utf-8"))
+                if saved.get("clips"):
+                    self._load(saved); self.logw.append("已恢复上次自动保存的时间轴")
+            except Exception: pass
+        self._autosave_timer = QTimer(self); self._autosave_timer.setInterval(15000)
+        self._autosave_timer.timeout.connect(self._autosave); self._autosave_timer.start()
+        QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._undo)
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self._save_project)
+        QShortcut(QKeySequence("Ctrl+Return"), self).activated.connect(self._export)
+        QShortcut(QKeySequence("Delete"), self).activated.connect(self._del)
+    def _autosave(self):
+        try:
+            tl = self._timeline()
+            if tl["clips"]:
+                self._autosave_file.write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
+        except Exception: pass
+    def _add_audio(self, path=None, start=0.0, volume=0.4):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "选择音频", "", "音频 (*.mp3 *.wav *.m4a *.aac *.flac)")
+            if not path: return
+        row = self.audios.rowCount(); self.audios.insertRow(row)
+        for c, v in enumerate([path, f"{start:.2f}", str(volume)]):
+            self.audios.setItem(row, c, QTableWidgetItem(str(v)))
+    def _add_sticker(self, path=None, start=0.0, end=5.0, pos="右下"):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "选择贴纸图片", "", "图片 (*.png *.jpg *.jpeg *.webp)")
+            if not path: return
+        row = self.stickers.rowCount(); self.stickers.insertRow(row)
+        for c, v in enumerate([path, f"{start:.2f}", f"{end:.2f}", pos]):
+            self.stickers.setItem(row, c, QTableWidgetItem(str(v)))
+    def _snapshot(self):
+        self.history.append(json.dumps(self._timeline(), ensure_ascii=False))
+        if len(self.history) > 30: self.history.pop(0)
+    def _undo(self):
+        if not self.history: self.logw.append("没有可撤销的步骤"); return
+        self._load(json.loads(self.history.pop()))
+    def _add_clip(self, path, start=0.0, end=None, text="", color="", speed=1.0, volume=1.0):
+        if end is None:
+            try: end = core.probe(path)["duration"]
+            except Exception: end = 5.0
+        row = self.table.rowCount(); self.table.insertRow(row)
+        for col, val in enumerate([path, f"{start:.2f}", f"{end:.2f}", text, color, str(speed), str(volume)]):
+            self.table.setItem(row, col, QTableWidgetItem(str(val)))
+    def _add(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "添加素材", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if files:
+            self._snapshot()
+            for f in files: self._add_clip(f)
+    def _del(self):
+        row = self.table.currentRow()
+        if row >= 0: self._snapshot(); self.table.removeRow(row)
+    def _dup(self):
+        row = self.table.currentRow()
+        if row < 0: return
+        self._snapshot()
+        vals = [self.table.item(row, c).text() if self.table.item(row, c) else "" for c in range(7)]
+        self._add_clip(vals[0], float(vals[1] or 0), float(vals[2] or 5), vals[3], vals[4],
+                       float(vals[5] or 1), float(vals[6] or 1))
+    def _move(self, delta):
+        row = self.table.currentRow(); target = row + delta
+        if row < 0 or not (0 <= target < self.table.rowCount()): return
+        self._snapshot()
+        vals = [[self.table.item(r, c).text() if self.table.item(r, c) else "" for c in range(7)]
+                for r in (row, target)]
+        for r, vs in zip((target, row), vals):
+            for c, v in enumerate(vs): self.table.setItem(r, c, QTableWidgetItem(v))
+        self.table.setCurrentCell(target, 0)
+    def _add_text(self, text="新文字", start=0.0, end=3.0, pos="bottom"):
+        row = self.texts.rowCount(); self.texts.insertRow(row)
+        for col, val in enumerate([text, f"{start:.2f}", f"{end:.2f}", pos]):
+            self.texts.setItem(row, col, QTableWidgetItem(str(val)))
+    def _timeline(self):
+        clips = []
+        for r in range(self.table.rowCount()):
+            g = lambda c: self.table.item(r, c).text().strip() if self.table.item(r, c) else ""
+            if not g(0): continue
+            clips.append({"file": g(0), "start": float(g(1) or 0), "end": float(g(2) or 0),
+                          "text": g(3), "color": g(4), "speed": float(g(5) or 1), "volume": float(g(6) or 1)})
+        texts = []
+        for r in range(self.texts.rowCount()):
+            g = lambda c: self.texts.item(r, c).text().strip() if self.texts.item(r, c) else ""
+            if g(0):
+                texts.append({"text": g(0), "start": float(g(1) or 0), "end": float(g(2) or 3), "pos": g(3) or "bottom"})
+        audios = []
+        for r in range(self.audios.rowCount()):
+            g = lambda c: self.audios.item(r, c).text().strip() if self.audios.item(r, c) else ""
+            if g(0): audios.append({"file": g(0), "start": float(g(1) or 0), "volume": float(g(2) or 0.4)})
+        stickers = []
+        for r in range(self.stickers.rowCount()):
+            g = lambda c: self.stickers.item(r, c).text().strip() if self.stickers.item(r, c) else ""
+            if g(0): stickers.append({"file": g(0), "start": float(g(1) or 0),
+                                      "end": float(g(2) or 5), "pos": g(3) or "右下", "scale": 0.25})
+        return {"clips": clips, "texts": texts, "audios": audios, "stickers": stickers,
+                "opts": {"ratio": self.ratio.currentText(), "transition": self.trans.currentData()}}
+    def _load(self, tl):
+        self.table.setRowCount(0); self.texts.setRowCount(0)
+        if hasattr(self, "audios"): self.audios.setRowCount(0)
+        if hasattr(self, "stickers"): self.stickers.setRowCount(0)
+        for c in tl.get("clips") or []:
+            self._add_clip(c.get("file", ""), float(c.get("start") or 0), float(c.get("end") or 5),
+                           c.get("text", ""), c.get("color", ""), float(c.get("speed") or 1), float(c.get("volume", 1)))
+        for t in tl.get("texts") or []:
+            self._add_text(t.get("text", ""), float(t.get("start") or 0), float(t.get("end") or 3), t.get("pos", "bottom"))
+        for a in tl.get("audios") or []:
+            self._add_audio(a.get("file", ""), float(a.get("start") or 0), float(a.get("volume") or 0.4))
+        for s in tl.get("stickers") or []:
+            self._add_sticker(s.get("file", ""), float(s.get("start") or 0),
+                              float(s.get("end") or 5), s.get("pos", "右下"))
+        o = tl.get("opts") or {}
+        if o.get("ratio"): self.ratio.setCurrentText(o["ratio"])
+    def _run_op(self, op, extra=None):
+        try: tl = self._timeline()
+        except Exception as e: self.logw.append(f"时间轴有误：{e}"); return
+        if not tl["clips"]: self.logw.append("先添加素材片段"); return
+        o = self.parent_main.options(); o.update({"op": op, "timeline": tl, "ratio": self.ratio.currentText(),
+                                                  "transition": self.trans.currentData()})
+        o.update(extra or {})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [], "options": o}, self.windowTitle())
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+    def _export(self): self._run_op("timeline_render")
+    def _export_graph(self): self._run_op("project_export")
+    def _save_project(self):
+        f, _ = QFileDialog.getSaveFileName(self, "保存工程", "", "混剪工程 (*.hunjian.json *.json)")
+        if f: self._run_op("project_save", {"project_path": f, "project_name": Path(f).stem})
+    def _open_project(self):
+        f, _ = QFileDialog.getOpenFileName(self, "打开工程", "", "混剪工程 (*.hunjian.json *.json)")
+        if not f: return
+        try:
+            data = json.loads(Path(f).read_text(encoding="utf-8-sig"))
+            self._snapshot(); self._load(data); self.logw.append(f"工程已打开：{Path(f).name}")
+        except Exception as e:
+            self.logw.append(f"打开工程失败：{e}")
+
+class CaptionEditorDialog(GlassDialog):
+    """字幕编辑：转写后逐句改字/改时间，导出 SRT 或按样式烧录。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("字幕编辑"); self.resize(900, 640)
+        self.parent_main = parent
+        lay = QVBoxLayout(self)
+        r = QHBoxLayout(); self.video = QLineEdit(); self.video.setPlaceholderText("选择要加字幕的视频")
+        b = QPushButton("选择视频"); b.clicked.connect(self._pick); r.addWidget(self.video); r.addWidget(b)
+        self.asr_btn = QPushButton("语音转写"); self.asr_btn.clicked.connect(self._transcribe); r.addWidget(self.asr_btn)
+        b = QPushButton("导入SRT"); b.clicked.connect(self._import_srt); r.addWidget(b)
+        lay.addLayout(r)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["开始(秒)", "结束(秒)", "字幕文字（双击修改）"])
+        self.table.setColumnWidth(2, 560); lay.addWidget(self.table)
+        r = QHBoxLayout()
+        b = QPushButton("加一条"); b.clicked.connect(lambda: self._add_row(0, 2, "新字幕")); r.addWidget(b)
+        b = QPushButton("删选中"); b.clicked.connect(lambda: self.table.removeRow(self.table.currentRow())); r.addWidget(b)
+        r.addWidget(QLabel("字幕样式")); self.style = QComboBox(); self.style.addItems(list(core.SUBTITLE_STYLES)); r.addWidget(self.style)
+        self.burn = QCheckBox("同时烧录成片"); self.burn.setChecked(True); r.addWidget(self.burn)
+        self.export_btn = QPushButton("导出字幕"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn); r.addStretch(); lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(100); lay.addWidget(self.logw)
+    def _pick(self):
+        f, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if f: self.video.setText(f)
+    def _add_row(self, s, e, t):
+        row = self.table.rowCount(); self.table.insertRow(row)
+        for col, val in enumerate([f"{s:.2f}", f"{e:.2f}", t]):
+            self.table.setItem(row, col, QTableWidgetItem(str(val)))
+    def _fill(self, cues):
+        self.table.setRowCount(0)
+        for s, e, t in cues: self._add_row(s, e, t)
+        self.logw.append(f"共 {len(cues)} 条字幕，可逐句修改")
+    def _transcribe(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        self.asr_btn.setEnabled(False); self.logw.append("正在语音转写…")
+        self._w = _FnWorker(lambda: core.get_transcript(self.video.text().strip(), {}))
+        self._w.done.connect(lambda cues: (self._fill(cues), self.asr_btn.setEnabled(True)))
+        self._w.failed.connect(lambda e: (self.logw.append(f"转写失败：{e}"), self.asr_btn.setEnabled(True)))
+        self._w.start()
+    def _import_srt(self):
+        f, _ = QFileDialog.getOpenFileName(self, "导入字幕", "", "字幕 (*.srt *.vtt)")
+        if f:
+            try: self._fill(core.parse_subtitles(f))
+            except Exception as e: self.logw.append(f"导入失败：{e}")
+    def _cues(self):
+        cues = []
+        for r in range(self.table.rowCount()):
+            g = lambda c: self.table.item(r, c).text().strip() if self.table.item(r, c) else ""
+            if g(2): cues.append([float(g(0) or 0), float(g(1) or 0), g(2)])
+        return cues
+    def _export(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        o = self.parent_main.options()
+        o.update({"op": "caption_edit", "cues": self._cues(), "preset": self.style.currentText(),
+                  "burn": self.burn.isChecked()})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [{"path": self.video.text().strip()}], "options": o}, "字幕编辑")
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"导出完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+
+class TranscriptDialog(GlassDialog):
+    """逐字稿剪辑：转写成文字稿，勾选要保留的句子剪成一条。"""
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle("逐字稿剪辑"); self.resize(860, 640)
+        self.parent_main = parent; self.cues = []
+        lay = QVBoxLayout(self)
+        r = QHBoxLayout(); self.video = QLineEdit(); self.video.setPlaceholderText("选择口播视频")
+        b = QPushButton("选择视频"); b.clicked.connect(self._pick); r.addWidget(self.video); r.addWidget(b)
+        self.asr_btn = QPushButton("生成逐字稿"); self.asr_btn.clicked.connect(self._transcribe); r.addWidget(self.asr_btn)
+        lay.addLayout(r)
+        r = QHBoxLayout(); self.kw = QLineEdit(); self.kw.setPlaceholderText("关键词筛选（只勾选含关键词的句子）")
+        r.addWidget(self.kw)
+        b = QPushButton("按关键词勾选"); b.clicked.connect(self._kw_check); r.addWidget(b)
+        b = QPushButton("全选"); b.clicked.connect(lambda: self._check_all(True)); r.addWidget(b)
+        b = QPushButton("全不选"); b.clicked.connect(lambda: self._check_all(False)); r.addWidget(b)
+        lay.addLayout(r)
+        self.listw = QListWidget(); lay.addWidget(self.listw)
+        r = QHBoxLayout(); self.burn = QCheckBox("烧录字幕"); self.burn.setChecked(True); r.addWidget(self.burn)
+        self.export_btn = QPushButton("剪出选中句子"); self.export_btn.setObjectName("goBtn")
+        self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn); r.addStretch(); lay.addLayout(r)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMaximumHeight(90); lay.addWidget(self.logw)
+    def _pick(self):
+        f, _ = QFileDialog.getOpenFileName(self, "选择视频", "", "视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)")
+        if f: self.video.setText(f)
+    def _transcribe(self):
+        if not self.video.text().strip(): self.logw.append("先选择视频"); return
+        self.asr_btn.setEnabled(False); self.logw.append("正在生成逐字稿…")
+        self._w = _FnWorker(lambda: core.get_transcript(self.video.text().strip(), {}))
+        self._w.done.connect(self._fill)
+        self._w.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.asr_btn.setEnabled(True)))
+        self._w.start()
+    def _fill(self, cues):
+        self.asr_btn.setEnabled(True); self.cues = cues; self.listw.clear()
+        for s, e, t in cues:
+            item = QListWidgetItem(f"[{s:.1f}-{e:.1f}秒] {t}")
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked)
+            self.listw.addItem(item)
+        self.logw.append(f"逐字稿共 {len(cues)} 句，取消勾选不要的句子")
+    def _check_all(self, on):
+        for i in range(self.listw.count()):
+            self.listw.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+    def _kw_check(self):
+        kw = self.kw.text().strip()
+        for i, (s, e, t) in enumerate(self.cues):
+            self.listw.item(i).setCheckState(Qt.Checked if kw and kw in t else Qt.Unchecked)
+    def _export(self):
+        chosen = [list(self.cues[i]) for i in range(self.listw.count())
+                  if self.listw.item(i).checkState() == Qt.Checked]
+        if not chosen: self.logw.append("先勾选要保留的句子"); return
+        o = self.parent_main.options()
+        o.update({"op": "transcript_clip", "cues": chosen, "auto_subtitle": self.burn.isChecked()})
+        self.export_btn.setEnabled(False)
+        self.worker = Worker("op", {"items": [{"path": self.video.text().strip()}], "options": o}, "逐字稿剪辑")
+        self.worker.log.connect(self.logw.append)
+        self.worker.done.connect(lambda files: (self.logw.append(f"导出完成：{files}"), self.export_btn.setEnabled(True)))
+        self.worker.failed.connect(lambda e: (self.logw.append(f"失败：{e}"), self.export_btn.setEnabled(True)))
+        self.worker.start()
+
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"AI可视化批量剪辑 v{APP_VERSION}")
+        self.setWindowIcon(app_icon())
+        self.resize(1400, 900)
+        self.items = []
+        self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
+        self.worker = None
+        self._update_worker = None
+        self._lic_locked = False
+        self._lic_lock_reason = ""
+        self._lic_prompting = False
+        self.build()
+        # 启动后异步检测更新，不卡界面；失败静默跳过
+        QTimer.singleShot(800, lambda: self.check_update(manual=False))
+        # 卡密到期监控：每分钟刷新剩余显示，每30分钟后台校验一次
+        self._lic_warned = set()
+        self._lic_worker = None
+        self._lic_tick_timer = QTimer(self); self._lic_tick_timer.timeout.connect(self._refresh_lic_label); self._lic_tick_timer.start(60000)
+        self._lic_check_timer = QTimer(self); self._lic_check_timer.timeout.connect(self._lic_periodic_check); self._lic_check_timer.start(30 * 60 * 1000)
+        self._refresh_lic_label()  # 标题栏立刻带上卡密到期提醒，不等第一分钟
+    def check_update(self, manual=False):
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        if manual:
+            self.update_btn.setEnabled(False); self.update_btn.setText("检查中…")
+        self._update_worker = UpdateWorker()
+        self._update_worker.result.connect(lambda r: self._on_update_result(r, manual))
+        self._update_worker.start()
+    def _on_update_result(self, r, manual):
+        if manual:
+            self.update_btn.setEnabled(True); self.update_btn.setText("检查更新")
+        if r is None:
+            if manual:
+                QMessageBox.information(self, "检查更新", "检查失败，稍后再试")
+            return
+        if not r["has_update"]:
+            if manual:
+                QMessageBox.information(self, "检查更新", f"已是最新版（v{APP_VERSION}）")
+            return
+        if not manual and not r["force"] and update_check.prompted_today(r["latest_version"]):
+            return  # 同一版本今天提示过，不重复弹（强制更新除外）
+        update_check.mark_prompted(r["latest_version"])
+        lines = "\n".join(f"· {x}" for x in r["changelog"]) or "· 修复问题，提升稳定性"
+        box = QMessageBox(self)
+        box.setWindowTitle("有新版本")
+        box.setText(f"发现新版本 v{r['latest_version']}（当前 v{APP_VERSION}）\n\n更新说明：\n{lines}\n\n"
+                    "点「立即更新」在软件内下载安装包，下完打开安装向导，不跳网页。")
+        btn_now = box.addButton("立即更新", QMessageBox.AcceptRole)
+        btn_later = None if r["force"] else box.addButton("稍后再说", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_now)
+        box.exec()
+        if box.clickedButton() is btn_now:
+            if r.get("download_urls") or r["download_url"] or r.get("parts"):
+                UpdateDownloadDialog(self, r.get("download_urls") or r["download_url"],
+                                     r["latest_version"], parts=r.get("parts"),
+                                     sha256=r.get("sha256", ""),
+                                     total_size=r.get("total_size", 0)).exec()
+            if r["force"]:
+                QApplication.quit()  # 强制更新：更新流程结束（含取消）后本版退出
+        elif r["force"]:
+            QApplication.quit()  # 强制更新关弹窗等于退出
+    def build(self):
+        root = GlassWidget(); self.setCentralWidget(root)
+        lay = QVBoxLayout(root)
+        top = QHBoxLayout(); top.setSpacing(12)
+        # 吉祥物头像：圆形裁切 + 呼吸浮动动画（只动位置，不卡界面）
+        mascot_box = QWidget(); mascot_box.setFixedSize(64, 64)
+        self.mascot = QLabel(mascot_box); self.mascot.setFixedSize(56, 56)
+        _pm = round_pixmap(56)
+        if not _pm.isNull(): self.mascot.setPixmap(_pm)
+        self.mascot.move(4, 2)
+        self._mascot_anim = QPropertyAnimation(self.mascot, b"pos", self)
+        self._mascot_anim.setDuration(1600)
+        self._mascot_anim.setStartValue(QPoint(4, 1)); self._mascot_anim.setEndValue(QPoint(4, 7))
+        self._mascot_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._mascot_anim.setLoopCount(-1)
+        self._mascot_anim.setDirection(QPropertyAnimation.Forward)
+        # 往返浮动：到顶后反向
+        self._mascot_anim.finished.connect(lambda: None)
+        def _flip():
+            d = self._mascot_anim.direction()
+            self._mascot_anim.setDirection(QPropertyAnimation.Backward if d == QPropertyAnimation.Forward else QPropertyAnimation.Forward)
+            self._mascot_anim.start()
+        # 用状态变化实现 ping-pong（LoopCount=-1 时 finished 不触发，改用定时翻转）
+        self._mascot_anim.setLoopCount(1)
+        self._mascot_anim.finished.connect(_flip)
+        self._mascot_anim.start()
+        top.addWidget(mascot_box)
+        # 顶部标题文字已删（标题栏已有软件名+卡密到期），只留头像
+        top.addStretch()
+        self.update_btn = QPushButton("检查更新")
+        self.update_btn.clicked.connect(lambda: self.check_update(manual=True))
+        top.addWidget(self.update_btn)
+        self.tutorial_btn = QPushButton("新手教学")
+        self.tutorial_btn.clicked.connect(lambda: self.start_tutorial(force=True))
+        top.addWidget(self.tutorial_btn)
+        self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True)
+        self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True)
+        for b, m in [(self.simple_btn, "simple"), (self.full_btn, "full")]:
+            b.setObjectName("catBtn")
+            b.clicked.connect(lambda _, mode=m: self.apply_ui_mode(mode))
+            top.addWidget(b)
+        self.settings_btn = QPushButton("设定")
+        self.settings_btn.clicked.connect(lambda: SettingsDialog(self).exec())
+        top.addWidget(self.settings_btn)
+        lay.addLayout(top)
+        tabs = QHBoxLayout()
+        self.cat_btns = []
+        for name, cat in CATS:
+            b = QPushButton(name); b.setCheckable(True); b.setObjectName("catBtn")
+            b.clicked.connect(lambda _, c=cat: self.set_cat(c))
+            tabs.addWidget(b); self.cat_btns.append((cat, b))
+        tabs.addStretch(); lay.addLayout(tabs)
+        self.card_box = QWidget(); self.card_grid = QGridLayout(self.card_box)
+        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(self.card_box); sc.setMaximumHeight(300)
+        self.card_scroll = sc
+        sc.viewport().setAutoFillBackground(False); sc.viewport().setStyleSheet("background: transparent;")
+        lay.addWidget(sc)
+        self.set_cat("all")
+        mid = QHBoxLayout()
+        left = QVBoxLayout()
+        row = QHBoxLayout()
+        self.folder_edit = QLineEdit(); self.folder_edit.setPlaceholderText("选好的素材文件夹会显示在这里")
+        pick = QPushButton("选择文件夹导入"); pick.clicked.connect(self.pick_folder); self.pick_btn = pick
+        row.addWidget(self.folder_edit); row.addWidget(pick); left.addLayout(row)
+        self.listw = QListWidget(); self.listw.setSelectionMode(QListWidget.ExtendedSelection); left.addWidget(self.listw)
+        brow = QHBoxLayout()
+        delb = QPushButton("删除选中"); delb.clicked.connect(self.delete_selected); self.del_btn = delb
+        clearb = QPushButton("清空列表"); clearb.clicked.connect(self.clear_items); self.clear_btn = clearb
+        brow.addWidget(delb); brow.addWidget(clearb); brow.addStretch(); left.addLayout(brow)
+        mid.addLayout(left, 2)
+        right = QScrollArea(); right.setWidgetResizable(True); right.setMinimumWidth(430)
+        right.viewport().setAutoFillBackground(False); right.viewport().setStyleSheet("background: transparent;")
+        self.right_panel = right
+        panel = QWidget(); form = QFormLayout(panel); form.setSpacing(8)
+        self.mode_combo = QComboBox()
+        for label, val in [("批量混剪", "batch_mix"), ("批量分割", "split"), ("片段拼接", "concat"), ("多屏拼接", "grid")]: self.mode_combo.addItem(label, val)
+        form.addRow("剪辑模式", self.mode_combo)
+        self.output_count = QSpinBox(); self.output_count.setRange(1, 500); self.output_count.setValue(5)
+        form.addRow("生成数量", self.output_count)
+        self.total_min = QSpinBox(); self.total_min.setRange(0, 3600); self.total_min.setValue(60)
+        self.total_max = QSpinBox(); self.total_max.setRange(0, 3600); self.total_max.setValue(118)
+        r = QHBoxLayout(); r.addWidget(self.total_min); r.addWidget(QLabel("到")); r.addWidget(self.total_max); r.addWidget(QLabel("秒随机"))
+        form.addRow("成品时长", r)
+        self.dur_min = QDoubleSpinBox(); self.dur_min.setRange(0.2, 60); self.dur_min.setValue(2)
+        self.dur_max = QDoubleSpinBox(); self.dur_max.setRange(0.2, 60); self.dur_max.setValue(3)
+        r = QHBoxLayout(); r.addWidget(self.dur_min); r.addWidget(QLabel("到")); r.addWidget(self.dur_max)
+        form.addRow("每段时长", r)
+        self.smart_dur = QCheckBox("逻辑混剪（整句选取，按话术顺序拼满）"); self.smart_dur.setChecked(True)
+        form.addRow("片段选取", self.smart_dur)
+        self.add_dirs = {}
+        for key, label in [("intro", "加片头"), ("outro", "加片尾"), ("music", "加背景音乐"), ("audio", "替换音频")]:
+            c = QCheckBox(label); e = QLineEdit(); e.setPlaceholderText("选择目录")
+            b = QPushButton("选择目录"); b.clicked.connect(lambda _, ed=e: self.pick_dir(ed))
+            r = QHBoxLayout(); r.addWidget(c); r.addWidget(e); r.addWidget(b)
+            form.addRow("", r); self.add_dirs[key] = (c, e)
+        self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 2); self.bgvol.setSingleStep(0.1); self.bgvol.setValue(0.3)
+        form.addRow("背景音量", self.bgvol)
+        self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:3", "3:4", "原比例"])
+        form.addRow("画面比例", self.ratio)
+        self.quality = QComboBox()
+        for label, val in [("高清", "high"), ("标准", "medium"), ("小文件", "small")]: self.quality.addItem(label, val)
+        form.addRow("清晰度", self.quality)
+        self.duration_mode = QComboBox()
+        for label, val in [("随机抽取", "random"), ("百分比抽取", "percent"), ("智能选段", "smart")]: self.duration_mode.addItem(label, val)
+        form.addRow("时长抽取", self.duration_mode)
+        self.transition = QComboBox()
+        self.transition.addItem("无转场", "none")
+        for label, val in core.TRANSITIONS.items(): self.transition.addItem(label, val)
+        form.addRow("转场", self.transition)
+        self.flip = QComboBox()
+        for label, val in [("不翻转", "none"), ("左右翻转", "flip"), ("随机翻转", "random"), ("间隔翻转", "interval")]: self.flip.addItem(label, val)
+        form.addRow("左右翻转", self.flip)
+        self.color = QComboBox()
+        for label, val in [("原色", "none"), ("鲜艳", "vivid"), ("暖色", "warm"), ("冷色", "cool"), ("柔和", "soft"), ("黑白", "bw")]: self.color.addItem(label, val)
+        form.addRow("调色", self.color)
+        self.checks = {}
+        for key, label, default in [("unordered", "无序混剪", False), ("smart_dedupe", "智能去重", True),
+            ("hook_first", "钩子优先", True), ("quality_gate", "质量门槛", True), ("vary_outputs", "每条差异化", False),
+            ("skip_silence", "跳过静音段", True), ("scene_snap", "镜头切点对齐", True),
+            ("beat_sync", "节拍卡点", False), ("loudnorm", "响度统一", True), ("no_repeat", "素材不重复", True),
+            ("auto_subtitle", "自动字幕（识别后烧录）", False)]:
+            c = QCheckBox(label); c.setChecked(default); self.checks[key] = c; form.addRow("", c)
+        self.outdir = QLineEdit(); ob = QPushButton("选择"); ob.clicked.connect(self.pick_outdir)
+        r = QHBoxLayout(); r.addWidget(self.outdir); r.addWidget(ob); form.addRow("保存目录", r)
+        self.image_path = QLineEdit(); ib = QPushButton("选择"); ib.clicked.connect(lambda: self.pick_file(self.image_path))
+        r = QHBoxLayout(); r.addWidget(self.image_path); r.addWidget(ib); form.addRow("图片/音频文件", r)
+        self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self.pick_file(self.srt_path))
+        r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件", r)
+        self.subtitle = QLineEdit(); form.addRow("字幕文字", self.subtitle)
+        right.setWidget(panel); mid.addWidget(right, 1)
+        for _t in (QSpinBox, QDoubleSpinBox, QComboBox):
+            for _w in panel.findChildren(_t):
+                _w.setFocusPolicy(Qt.StrongFocus); _w.installEventFilter(self)
+        lay.addLayout(mid)
+        status_row = QHBoxLayout()
+        self.status_dot = QLabel("●"); self.status_dot.setObjectName("statusDot")
+        _fx = QGraphicsOpacityEffect(self.status_dot); self.status_dot.setGraphicsEffect(_fx)
+        self._dot_anim = QPropertyAnimation(_fx, b"opacity", self)
+        self._dot_anim.setDuration(900); self._dot_anim.setStartValue(1.0); self._dot_anim.setEndValue(0.25)
+        self._dot_anim.setEasingCurve(QEasingCurve.InOutSine)
+        def _dot_flip():
+            d = self._dot_anim.direction()
+            self._dot_anim.setDirection(QPropertyAnimation.Backward if d == QPropertyAnimation.Forward else QPropertyAnimation.Forward)
+            self._dot_anim.start()
+        self._dot_anim.finished.connect(_dot_flip); self._dot_anim.start()
+        status_row.addWidget(self.status_dot)
+        self.status_label = QLabel("就绪"); self.status_label.setObjectName("statusLabel")
+        status_row.addWidget(self.status_label); status_row.addStretch()
+        lay.addLayout(status_row)
+        self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.setVisible(False); lay.addWidget(self.progress)
+        bottom = QHBoxLayout()
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); bottom.addWidget(self.logw, 2)
+        go = QPushButton("开始工作"); go.setObjectName("goBtn")
+        go.clicked.connect(self.start_export); self.go_btn = go
+        stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
+        unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind); self.unbind_btn = unbindb
+        # 卡密到期只在标题栏显示，主界面右下不再重复放到期标签
+        stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
+        self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn")
+        self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
+        vb = QVBoxLayout(); vb.setSpacing(8); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.renew_btn)
+        ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
+        bottom.addLayout(vb)
+        lay.addLayout(bottom)
+        self.ui_mode = load_ui_mode()
+        self.apply_ui_mode(self.ui_mode)
+        QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.pick_folder)
+        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(lambda: None if self._lic_guard() else TimelineDialog(self).exec())
+        QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self.start_export)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self.stop_work)
+        for _i, (_n, _c) in enumerate(CATS[:7]):
+            QShortcut(QKeySequence(f"Ctrl+{_i+1}"), self).activated.connect(
+                lambda c=_c: self.set_cat(c))
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and isinstance(obj, (QSpinBox, QDoubleSpinBox, QComboBox)) and not obj.hasFocus():
+            event.ignore(); return True
+        return super().eventFilter(obj, event)
+    def set_cat(self, cat):
+        if getattr(self, "_lic_locked", False):
+            self._lic_guard(); return
+        for c, b in self.cat_btns: b.setChecked(c == cat)
+        while self.card_grid.count():
+            w = self.card_grid.takeAt(0).widget()
+            if w: w.deleteLater()
+        if getattr(self, "ui_mode", "full") == "simple":
+            cards = sorted([x for x in CARDS if x[0] in SIMPLE_CARDS], key=lambda x: SIMPLE_CARDS.index(x[0]))
+        else:
+            cards = [x for x in CARDS if cat == "all" or x[4] == cat]
+        self.card_btns = {}
+        for i, (name, desc, kind, value, _c) in enumerate(cards):
+            b = QPushButton(f"{name}\n{desc}")
+            self.card_btns[name] = b
+            b.setObjectName("cardBtn")
+            b.setMinimumHeight(64)
+            b.clicked.connect(lambda _, k=kind, v=value, n=name: self.set_func(k, v, n))
+            self.card_grid.addWidget(b, i // 4, i % 4)
+    def set_func(self, kind, value, name):
+        if self._lic_guard(): return
+        self.func = name
+        mix_cards = {"简易混剪": {}, "无序混剪与合成": {"front_n": 0}, "有序混剪与合成": {"tm_all": True, "front_n": 99}}
+        if name == "替换插入混剪":
+            ReplaceInsertDialog(self).exec(); return
+        if kind == "dialog":
+            {"timeline": TimelineDialog, "caption_editor": CaptionEditorDialog,
+             "transcript": TranscriptDialog, "mediabin": MediaBinDialog,
+             "shortcuts": ShortcutsDialog}[value](self).exec(); return
+        if name in mix_cards:
+            SimpleMixDialog(self, title=name, preset=mix_cards[name]).exec(); return
+        ModuleDialog(self, name, kind, value).exec()
+
+    def apply_ui_mode(self, mode):
+        if getattr(self, "_lic_locked", False) and hasattr(self, "simple_btn"):
+            self._lic_guard(); return
+        self.ui_mode = mode; save_ui_mode(mode)
+        self.simple_btn.setChecked(mode == "simple")
+        self.full_btn.setChecked(mode == "full")
+        simple = mode == "simple"
+        self.right_panel.setVisible(not simple)
+        for _cat, b in self.cat_btns:
+            b.setVisible(not simple)
+        self.set_cat("all")
+    def start_tutorial(self, force=False):
+        if self._lic_guard(): return
+        if getattr(self, "_tutorial", None) is not None:
+            return
+        if not force and tutorial_done():
+            return
+        self._tutorial = TutorialOverlay(self)
+        self._tutorial.finished.connect(lambda: setattr(self, "_tutorial", None))
+        self._tutorial.show_step(0)
+    def _lic_text(self):
+        try:
+            info = license_info_from_state(load_state())
+            if info["permanent"]:
+                return "卡密：永久有效"
+            rem = info["remaining_seconds"]
+            if rem is None:
+                return "卡密到期：" + (_server_time_txt(info["expires"]) if info["expires"] else "未登录")
+            if rem <= 0:
+                return "卡密已到期，请续费"
+            return f"卡密到期：{_server_time_txt(info['expires'])}（剩{format_remaining(rem)}）"
+        except Exception:
+            return "卡密到期："
+    # ---------------- 卡密到期锁定 ----------------
+    def _lic_expired_now(self):
+        info = license_info_from_state(load_state())
+        if info["permanent"]:
+            return False
+        rem = info["remaining_seconds"]
+        return rem is not None and rem <= 0
+    def _lic_guard(self):
+        """已锁定时拦截功能入口并弹续费；返回 True 表示已拦截。"""
+        if not getattr(self, "_lic_locked", False):
+            return False
+        self._prompt_lic_locked()
+        return True
+    def _lockable_widgets(self):
+        ws = [getattr(self, n, None) for n in (
+            "tutorial_btn", "simple_btn", "full_btn", "settings_btn", "card_scroll",
+            "folder_edit", "pick_btn", "listw", "del_btn", "clear_btn", "right_panel",
+            "go_btn", "stop_btn", "unbind_btn", "open_out_btn")]
+        ws += [b for _c, b in getattr(self, "cat_btns", [])]
+        ws += list(getattr(self, "card_btns", {}).values())
+        return [w for w in ws if w is not None]
+    def _set_lic_locked(self, locked, reason="", prompt=True):
+        was = getattr(self, "_lic_locked", False)
+        self._lic_locked = locked
+        if locked and reason:
+            self._lic_lock_reason = reason
+        if not locked:
+            self._lic_lock_reason = ""
+        for w in self._lockable_widgets():
+            w.setEnabled(not locked)
+        if not locked:
+            # 解锁后恢复工作按钮的真实状态
+            running = getattr(self, "worker", None) is not None and self.worker.isRunning()
+            self.go_btn.setEnabled(not running)
+            self.go_btn.setText("工作中…" if running else "开始工作")
+            self.stop_btn.setEnabled(running)
+        # 只保留：续费/输入新卡密、检查更新、退出（关窗口）
+        if hasattr(self, "renew_btn"):
+            self.renew_btn.setVisible(locked)
+        if hasattr(self, "update_btn"):
+            self.update_btn.setEnabled(True)
+        if locked:
+            if getattr(self, "worker", None) is not None and self.worker.isRunning():
+                self.worker.request_stop()
+            # 关掉已打开的功能弹窗，续费/激活/更新弹窗保留
+            if getattr(self, "_tutorial", None) is not None:
+                self._tutorial.close(); self._tutorial = None
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, QDialog) and w.isVisible() and type(w).__name__ not in (
+                        "RenewDialog", "ActivationDialog", "UpdateDownloadDialog"):
+                    w.reject()
+            if hasattr(self, "status_label"):
+                self.status_label.setText("卡密已到期，功能已锁定，请续费")
+            if prompt and not was:
+                QTimer.singleShot(0, self._prompt_lic_locked)
+    def _prompt_lic_locked(self):
+        if not self._lic_locked or self._lic_prompting:
+            return
+        self._lic_prompting = True
+        try:
+            box = QMessageBox(self); box.setWindowTitle("卡密已到期")
+            reason = self._lic_lock_reason or "卡密已到期，软件功能已锁定。"
+            box.setText(f"{reason}\n请续费或输入新卡密后继续使用；也可以检查更新或退出软件。")
+            b_new = box.addButton("立即续费 / 输入新卡密", QMessageBox.AcceptRole)
+            b_exit = box.addButton("退出软件", QMessageBox.RejectRole)
+            box.setDefaultButton(b_new)
+            box.exec()
+            if box.clickedButton() is b_exit:
+                QApplication.quit(); return
+            if box.clickedButton() is b_new:
+                self._renew_from_main()
+        finally:
+            self._lic_prompting = False
+    def _renew_from_main(self):
+        if RenewDialog(self).exec() == QDialog.Accepted:
+            self._lic_warned.clear()
+            if not self._lic_expired_now():
+                self._set_lic_locked(False)
+            self._refresh_lic_label()
+    def _refresh_lic_label(self):
+        try:
+            info = license_info_from_state(load_state())
+            # 标题栏同步卡密到期提醒（每分钟随本函数刷新）；未激活只显示软件名
+            base = f"AI可视化批量剪辑 v{APP_VERSION}"
+            rem = info["remaining_seconds"]
+            if info["permanent"]:
+                title = f"{base} · 卡密：永久有效"
+            elif info["expires"] and rem is not None and rem > 0:
+                title = f"{base} · 卡密到期：{_server_time_txt(info['expires'])}（剩{format_remaining(rem)}）"
+            elif info["expires"] and rem is not None:
+                title = f"{base} · 卡密已到期，请续费"
+            elif info["expires"]:
+                title = f"{base} · 卡密到期：{_server_time_txt(info['expires'])}"
+            else:
+                title = base
+            if self.windowTitle() != title:
+                self.setWindowTitle(title)
+            level = expiry_level(info["remaining_seconds"], info["permanent"])
+            if level == "expired":
+                self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
+            elif self._lic_locked and not self._lic_expired_now():
+                self._set_lic_locked(False)
+        except Exception:
+            pass
+    def _lic_periodic_check(self):
+        if getattr(self, "_lic_worker", None) is not None and self._lic_worker.isRunning():
+            return
+        self._lic_worker = _LicenseCheckWorker()
+        self._lic_worker.result.connect(self._on_lic_periodic_result)
+        self._lic_worker.start()
+    def _on_lic_periodic_result(self, ok, info):
+        if ok:
+            _save_license_state(info)
+            self._refresh_lic_label()
+            li = license_info_from_state(load_state())
+            level = expiry_level(li["remaining_seconds"], li["permanent"])
+            if level == "expired":
+                self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
+                return
+            if self._lic_locked:
+                self._set_lic_locked(False)
+            if level in ("warn3", "day", "hour") and level not in self._lic_warned:
+                self._lic_warned.add(level)
+                ExpiryWarnDialog(self, level, li).exec()
+                self._refresh_lic_label()
+            return
+        err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
+        if "过期" in err or "到期" in err or "禁用" in err:
+            self._refresh_lic_label()
+            self._set_lic_locked(True, "卡密已到期或已被禁用，软件功能已锁定。")
+            return
+        # 网络失败：离线宽限（7天）内可用，宽限过锁定；永久卡不受影响
+        st = load_state()
+        li = license_info_from_state(st)
+        if not li["permanent"] and time.time() - float(st.get("last_check") or 0) > 7 * 86400:
+            self._set_lic_locked(True, "离线宽限已过，无法验证卡密，软件功能已锁定。请联网后输入新卡密或重新验证。")
+        # 宽限内不打扰，下一周期再查
+    def device_unbind(self):
+        if self._lic_guard(): return
+        f = lic_file(); key = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+        if not key:
+            QMessageBox.information(self, "信息", "本机没有已登录的卡密"); return
+        if QMessageBox.question(self, "设备解绑", "解绑将扣除3600秒，解绑后可在新电脑重新输入同一卡密登录。确定解绑吗？") != QMessageBox.Yes: return
+        ok, info = license_core.unbind_key(key)
+        if not ok:
+            QMessageBox.information(self, "信息", str(info)); return
+        if f.exists(): f.unlink()
+        QMessageBox.information(self, "信息", f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0)}次）\n可在新电脑重新输入同一卡密登录")
+        self.close()
+        exp = check_license()
+        if exp:
+            w2 = Main(); w2.show(); self._w2 = w2
+
+    def log(self, t):
+        self.logw.append(t)
+        panel = getattr(self, "_progress_panel", None)
+        if panel is not None and panel.isVisible():
+            panel.on_log(t)
+
+    def pick_folder(self):
+        if self._lic_guard(): return
+        d = QFileDialog.getExistingDirectory(self, "选择素材文件夹")
+        if not d: return
+        self.folder_edit.setText(d)
+        self.log("正在导入素材…")
+        self.worker = Worker("scan", d, "导入")
+        self.worker.done.connect(self.scan_done); self.worker.failed.connect(self.failed)
+        self.worker.start()
+    def scan_done(self, items):
+        self.items = items
+        self.listw.clear()
+        for it in items:
+            dur = it.get("duration") or 0
+            self.listw.addItem(f"{it.get('name') or os.path.basename(it.get('path',''))}　{dur:.1f}秒")
+        self.log(f"导入完成：{len(items)} 条素材")
+    def delete_selected(self):
+        if self._lic_guard(): return
+        rows = sorted({self.listw.row(i) for i in self.listw.selectedItems()}, reverse=True)
+        if not rows: self.log("先点选要删除的视频"); return
+        for r in rows:
+            self.listw.takeItem(r)
+            if 0 <= r < len(self.items): self.items.pop(r)
+        self.log(f"已删除 {len(rows)} 条，还剩 {len(self.items)} 条素材")
+    def clear_items(self):
+        if self._lic_guard(): return
+        self.items = []; self.listw.clear(); self.log("素材列表已清空")
+    def pick_dir(self, edit):
+        if self._lic_guard(): return
+        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        if d: edit.setText(d)
+    def pick_outdir(self):
+        if self._lic_guard(): return
+        d = QFileDialog.getExistingDirectory(self, "选择保存目录")
+        if d: self.outdir.setText(d)
+    def pick_file(self, edit):
+        if self._lic_guard(): return
+        f, _ = QFileDialog.getOpenFileName(self, "选择文件")
+        if f: edit.setText(f)
+    def open_out(self):
+        if self._lic_guard(): return
+        d = self.outdir.text().strip() or str(core.OUT)
+        os.makedirs(d, exist_ok=True)
+        if sys.platform.startswith("win"): os.startfile(d)
+        else: os.system(f'xdg-open "{d}" >/dev/null 2>&1 &')
+    def options(self):
+        o = {"mode": self.mode_combo.currentData(), "ratio": self.ratio.currentText(),
+             "quality": self.quality.currentData(), "duration_mode": ("smart" if self.smart_dur.isChecked() else self.duration_mode.currentData()),
+             "dur_min": self.dur_min.value(), "dur_max": self.dur_max.value(), "percent": 20,
+             "start_strategy": "random", "output_count": self.output_count.value(),
+             "segments_per_output": 3, "total_min": self.total_min.value(),
+             "total_max": self.total_max.value(), "total_duration": 0, "output_dir": self.outdir.text().strip(),
+             "transition": self.transition.currentData(), "flip": self.flip.currentData(),
+             "color_preset": self.color.currentData(), "subtitle": self.subtitle.text(),
+             "image_path": self.image_path.text().strip(), "srt_path": self.srt_path.text().strip(),
+             "fill": "blur", "clarity_mode": "dynamic", "crf": 23, "bitrate_kbps": 5000, "grid_cols": 2,
+             "freeze": 0, "fade": 0, "loop": 1}
+        o.update({"erchuang": True, "fx_sticker": True, "fx_sfx": True, "fx_speed": True,
+                  "fx_zoom": True, "fx_pip": True, "fx_subtitle": True})
+        for k, c in self.checks.items(): o[k] = c.isChecked()
+        for k, (c, e) in self.add_dirs.items(): o[k + "_on"] = c.isChecked(); o[k + "_dir"] = e.text().strip()
+        o["bgvol"] = self.bgvol.value()
+        if self.kind == "op": o["op"] = self.value
+        return o
+    def start_export(self):
+        if self._lic_guard(): return
+        if not self.items and self.value not in ("image_to_video", "text_video"):
+            QMessageBox.warning(self, "提示", "先选择文件夹导入素材"); return
+        payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in self.items], "options": self.options()}
+        core.clear_stop()
+        self.go_btn.setEnabled(False); self.go_btn.setText("工作中…"); self.stop_btn.setEnabled(True)
+        self.status_label.setText("正在准备素材和片段…"); self.progress.setVisible(True)
+        self.log(f"开始导出：{self.opname}")
+        self._progress_panel = ProgressPanel(self)
+        self._progress_panel.show()
+        QApplication.processEvents()
+        self.worker = Worker("op" if self.kind == "op" else "export", payload, self.opname)
+        self.worker.log.connect(self.log); self.worker.done.connect(self.export_done); self.worker.failed.connect(self.failed); self.worker.stopped.connect(self.export_stopped)
+        self.worker.start()
+    def stop_work(self):
+        if getattr(self, "worker", None) and self.worker.isRunning():
+            self.worker.request_stop(); self.stop_btn.setEnabled(False); self.log("正在停止…")
+    def export_stopped(self):
+        if self.sender() is not getattr(self, "worker", None): return
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.status_label.setText("已停止"); self.progress.setVisible(False)
+        if getattr(self, "_progress_panel", None) is not None:
+            self._progress_panel.finish_msg("已停下来，剪到一半的不会保留")
+        self.log("已停止工作")
+    def export_done(self, files):
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.status_label.setText("导出完成"); self.progress.setVisible(False)
+        if getattr(self, "_progress_panel", None) is not None:
+            self._progress_panel.finish_ok(files)
+        self.log(f"导出完成，共 {len(files)} 个文件")
+    def failed(self, e):
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.status_label.setText("导出失败"); self.progress.setVisible(False)
+        if getattr(self, "_progress_panel", None) is not None:
+            self._progress_panel.finish_msg("这次没剪成，看看日志里写的原因")
+        self.log(f"失败：{e}")
+
+
+class ActivationDialog(GlassDialog):
+    def __init__(self, initial_msg=""):
+        super().__init__(); self.setWindowTitle("卡密登录"); self.resize(520, 420)
+        lay = QVBoxLayout(self)
+        banner = QLabel("批量自动剪辑\n高效视频剪辑"); banner.setAlignment(Qt.AlignCenter)
+        banner.setObjectName("banner")
+        lay.addWidget(banner)
+        row = QHBoxLayout(); row.addWidget(QLabel("卡密："))
+        self.key_edit = QLineEdit(); self.key_edit.setPlaceholderText("请输入卡密（显示为 ***）")
+        self.key_edit.setEchoMode(QLineEdit.Password)  # 保密显示，粘贴照常
+        row.addWidget(self.key_edit)
+        self.eye_btn = QPushButton("👁"); self.eye_btn.setObjectName("eyeBtn")
+        self.eye_btn.setCheckable(True); self.eye_btn.setToolTip("显示/隐藏卡密")
+        self.eye_btn.toggled.connect(self._toggle_eye)
+        row.addWidget(self.eye_btn)
+        lay.addLayout(row)
+        lay.addWidget(QLabel("输入卡密后自动绑定本机；换电脑需先在原电脑解绑。"))
+        self.agree = QCheckBox("已阅读并同意"); self.agree.toggled.connect(lambda on: self.login_btn.setEnabled(on))
+        link = QPushButton("【用户协议】"); link.setFlat(True); link.clicked.connect(self._agreement)
+        r2 = QHBoxLayout(); r2.addWidget(self.agree); r2.addWidget(link); r2.addStretch(); lay.addLayout(r2)
+        self.msg = QLabel(initial_msg); lay.addWidget(self.msg)
+        r3 = QHBoxLayout()
+        unbind = QPushButton("解绑"); unbind.clicked.connect(self._unbind)
+        self.login_btn = QPushButton("登录"); self.login_btn.setEnabled(False); self.login_btn.clicked.connect(self._activate)
+        self.login_btn.setObjectName("loginBtn")
+        r3.addWidget(unbind); r3.addWidget(self.login_btn); lay.addLayout(r3)
+    def _toggle_eye(self, show):
+        self.key_edit.setEchoMode(QLineEdit.Normal if show else QLineEdit.Password)
+        self.eye_btn.setText("🙈" if show else "👁")
+    def _warn(self, err):
+        title, body = license_error_advice(err)
+        self.msg.setText(str(err))
+        QMessageBox.warning(self, title, body)
+    def _agreement(self):
+        d = GlassDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
+        v = QVBoxLayout(d); t = QTextEdit(); t.setReadOnly(True)
+        t.setPlainText("用户协议（批量剪辑软件许可协议）\n\n一、许可授予\n每张卡密原则上对应一台指定计算机使用，超出授权范围使用需另行购买相应授权。分发本软件时应保持软件完整真实，并附带相关文档与本协议。\n\n二、著作权归属\n本软件的知识产权归版权人所有；软件可接入内容的相关权利归各自权利人所有。\n\n三、保证\n本软件按现状提供，版权人不对准确性、适用性等作全面保证，使用风险由用户自行承担。\n\n四、账户管理与限制\n注册信息应真实、准确、完整；账户安全由用户负责，第三方登录服务的使用风险亦由用户承担。\n\n五、用户信息规范\n用户不得发布违法、侵权或不良信息，不得发布他人隐私信息；对第三方信息应自行甄别并承担责任。用户应使用自有或已获授权的素材进行剪辑。\n\n六、违约处理\n违反法规、本协议或相关规则时，版权人可采取删除信息、限制功能、暂停或终止服务等措施，并可追究法律责任。\n\n七、知识产权\n用户不得侵害他人知识产权；上传信息即视为授权版权人使用，侵权内容经投诉核实后可被处理，多次侵权可能导致账户受限。\n\n八、免责声明\n不可抗力、第三方链接与内容、使用软件产生的风险等主要由用户自行承担；本协议条款可修订，继续使用视为接受修订。\n\n九、其他权利和限制\n禁止反向工程、反向编译和反向汇编；软件组件不可分割使用；违反协议可被终止许可；版权人可进行替换、修改和升级；争议协商不成时，由版权人所在地仲裁机构或法院解决，版权人保留最终解释权。\n\n十、卡密与解绑\n卡密有效期内可正常使用，到期需续费或重新购买。设备解绑每次扣除3600秒，每月最多解绑10次。")
+        v.addWidget(t); b = QPushButton("同意并关闭"); b.clicked.connect(d.accept); v.addWidget(b); d.exec()
+    def _unbind(self):
+        f = lic_file(); key = self.key_edit.text().strip() or (f.read_text(encoding="utf-8").strip() if f.exists() else "")
+        if not key:
+            self._warn("先输入要解绑的卡密"); return
+        ok, info = license_core.unbind_key(key)
+        if not ok:
+            self._warn(info.get("error") or info if isinstance(info, dict) else info); return
+        if f.exists(): f.unlink()
+        if state_file().exists(): state_file().unlink()
+        self.key_edit.clear(); self.msg.setText(f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0)}次），可在新电脑重新输入同一卡密登录")
+    def _activate(self):
+        key = self.key_edit.text().strip()
+        if not key:
+            self._warn("请输入卡密"); return
+        ok, info = license_core.activate_key(key)
+        if ok:
+            lic_file().write_text(key, encoding="utf-8")
+            _save_license_state(info)
+            QMessageBox.information(self, "信息", license_success_text(info))
+            self.accept()
+        else:
+            self._warn(info.get("error") or info if isinstance(info, dict) else info)
+
+# ---------------- 卡密到期警告 ----------------
+def expiry_level(remaining_seconds, permanent=False):
+    """弹窗等级：permanent/ok/warn3(<=3天)/day(<=1天)/hour(<=1小时)/expired。"""
+    if permanent:
+        return "permanent"
+    if remaining_seconds is None:
+        return "ok"
+    if remaining_seconds <= 0:
+        return "expired"
+    if remaining_seconds <= 3600:
+        return "hour"
+    if remaining_seconds <= 86400:
+        return "day"
+    if remaining_seconds <= 3 * 86400:
+        return "warn3"
+    return "ok"
+
+def format_remaining(sec):
+    sec = max(0, int(sec))
+    if sec >= 86400:
+        d, h = divmod(sec, 86400); return f"{d}天{h // 3600}小时" if h >= 3600 else f"{d}天"
+    if sec >= 3600:
+        h, m = divmod(sec, 3600); return f"{h}小时{m // 60}分钟" if m >= 60 else f"{h}小时"
+    if sec >= 60:
+        return f"{sec // 60}分钟"
+    return f"{sec}秒"
+
+TIER_LABELS_CN = {"trial15": "青铜·15分钟试用", "experience1h": "白银·1小时体验",
+                  "hour": "白银·1小时体验", "day": "黄金·1天", "month": "铂金·1个月",
+                  "quarter": "钻石·1季度", "year": "星耀·1年", "forever": "王者·永久", "custom": "自定义"}
+TIER_DURATION_CN = {"trial15": "15分钟", "experience1h": "1小时", "hour": "1小时", "day": "1天",
+                    "month": "1个月（30天）", "quarter": "1季度（90天）", "year": "1年（365天）", "forever": "永久"}
+def tier_label_of(info):
+    info = info or {}
+    tier = str(info.get("tier") or "")
+    label = str(info.get("tier_label") or "").strip()
+    # 服务端旧版 tier_label 可能是旧名，本地段位名优先
+    return TIER_LABELS_CN.get(tier) or (label if label and label != tier else tier)
+
+def _server_time_txt(v):
+    """服务器时间是 UTC 字符串（worker fmt 用 toISOString），转本地时间显示。"""
+    if v in (None, "", "永久"):
+        return str(v or "")
+    try:
+        from datetime import datetime, timezone
+        if isinstance(v, (int, float)) or str(v).strip().replace(".", "", 1).isdigit():
+            ts = float(v); ts = ts / 1000 if ts > 1e12 else ts
+            return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+        txt = str(v).strip().replace("T", " ").replace("Z", "+00:00")
+        dt = datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(v)
+
+def _remaining_seconds_of(info):
+    if info.get("permanent"):
+        return None
+    rem = info.get("remaining_seconds")
+    try:
+        if rem is not None:
+            return max(0.0, float(rem))
+    except Exception:
+        pass
+    exp = info.get("expires", "")
+    if exp and exp != "永久":
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(str(exp).strip().replace("T", " ").replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, dt.timestamp() - time.time())
+        except Exception:
+            return None
+    return None
+
+def license_success_text(info):
+    """按卡密实际情况拼登录成功文案：档位中文、剩余实时算、时间转本地。"""
+    info = info or {}
+    tier = str(info.get("tier") or "")
+    label = tier_label_of(info)
+    if tier == "custom" and info.get("duration_seconds"):
+        label = f"自定义（{format_remaining(info['duration_seconds'])}）"
+    permanent = bool(info.get("permanent")) or tier == "forever"
+    rem = _remaining_seconds_of(info)
+    if permanent:
+        rem_txt, exp_txt = "永久有效", "永久有效"
+    else:
+        rem_txt = format_remaining(rem) if rem is not None else "以服务器为准"
+        if rem is not None and rem <= 0:
+            rem_txt = "已到期"
+        exp_txt = _server_time_txt(info.get("expires", "")) or "—"
+    lines = ["登录成功！"]
+    if label:
+        lines.append(f"卡密档位：{label}")
+    dur_txt = TIER_DURATION_CN.get(tier) or (format_remaining(info["duration_seconds"]) if info.get("duration_seconds") else "")
+    if dur_txt:
+        lines.append(f"档位时长：{dur_txt}")
+    lines.append(f"剩余时间：{rem_txt}")
+    lines.append(f"卡密创建时间：{_server_time_txt(info.get('created', '')) or '—'}")
+    lines.append(f"卡密激活时间：{_server_time_txt(info.get('activated', '')) or '未激活'}")
+    lines.append(f"卡密过期时间：{exp_txt}")
+    # 服务器只返回 unbind_count，没有解绑扣除/每月上限字段，不写死假数
+    lines.append(f"已解绑次数：{info.get('unbind_count', 0)}")
+    return "\n".join(lines)
+
+def license_info_from_state(st):
+    """统一卡密信息：优先服务端 tier/remaining_seconds/permanent，缺失用 expires 推算。"""
+    st = st or {}
+    permanent = bool(st.get("permanent"))
+    expires = st.get("expires", "") or ""
+    rem = st.get("remaining_seconds")
+    if permanent:
+        rem = None
+    elif rem is not None:
+        # remaining 是上次校验时的值，按流逝时间扣减
+        try:
+            rem = float(rem) - max(0.0, time.time() - float(st.get("last_check") or time.time()))
+        except Exception:
+            rem = None
+    if rem is None and not permanent and expires:
+        ts = _exp_ts(expires)
+        rem = ts - time.time() if ts else None
+    return {"tier": st.get("tier", "") or "", "tier_label": st.get("tier_label", "") or "",
+            "duration_seconds": st.get("duration_seconds"), "permanent": permanent,
+            "remaining_seconds": rem, "expires": expires}
+
+def _save_license_state(info):
+    info = info or {}
+    st = {"expires": info.get("expires", ""), "machine": license_core.machine_code(),
+          "last_check": time.time(), "tier": info.get("tier", ""),
+          "tier_label": info.get("tier_label", ""), "duration_seconds": info.get("duration_seconds"),
+          "permanent": bool(info.get("permanent"))}
+    if info.get("remaining_seconds") is not None:
+        st["remaining_seconds"] = info.get("remaining_seconds")
+    save_state(st)
+    return st
+
+def _buy_contact():
+    try:
+        cfg = json.loads((Path(__file__).resolve().parent / "cloud_config.json").read_text(encoding="utf-8"))
+        return str(cfg.get("buy_contact") or "").strip()
+    except Exception:
+        return ""
+
+class _LicenseCheckWorker(QThread):
+    result = Signal(bool, dict)
+    def run(self):
+        try:
+            f = lic_file()
+            if not f.exists():
+                self.result.emit(False, {"error": "本机没有已登录的卡密"}); return
+            ok, info = license_core.check_key(f.read_text(encoding="utf-8").strip())
+            self.result.emit(bool(ok), info if isinstance(info, dict) else {"error": str(info)})
+        except Exception as e:
+            self.result.emit(False, {"error": str(e)})
+
+class RenewDialog(GlassDialog):
+    """续费说明：联系方式（配置 buy_contact）+ 输入新卡密入口。"""
+    def __init__(self, parent=None):
+        super().__init__(parent); self.setWindowTitle("续费"); self.resize(480, 300)
+        lay = QVBoxLayout(self)
+        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold;color:#ffd98a")
+        lay.addWidget(title)
+        contact = _buy_contact()
+        lay.addWidget(QLabel(f"购买续费卡密请联系：{contact}" if contact else "请联系卖家购买续费卡密。"))
+        lay.addWidget(QLabel("买到新卡密后，点下面按钮输入新卡密激活，时长从激活时开始算。\n段位档位有 青铜·15分钟试用 / 白银·1小时体验 / 黄金·1天 / 铂金·1个月 / 钻石·1季度 / 星耀·1年 / 王者·永久，按需购买。"))
+        lay.addStretch()
+        row = QHBoxLayout()
+        b_close = QPushButton("关闭"); b_close.clicked.connect(self.reject)
+        b_new = QPushButton("输入新卡密"); b_new.setObjectName("loginBtn"); b_new.clicked.connect(self._new_key)
+        row.addWidget(b_close); row.addWidget(b_new); lay.addLayout(row)
+    def _new_key(self):
+        dlg = ActivationDialog("请输入续费的新卡密激活。")
+        if dlg.exec() == QDialog.Accepted:
+            self.accept()
+
+class ExpiryWarnDialog(GlassDialog):
+    """到期警告窗：剩余大字+到期时间+档位，知道了/立即续费。"""
+    def __init__(self, parent, level, info):
+        super().__init__(parent); self.setWindowTitle("卡密到期提醒"); self.resize(500, 340)
+        lay = QVBoxLayout(self)
+        rem = info.get("remaining_seconds")
+        if level == "hour":
+            head = "卡密即将到期！"
+        elif level == "day":
+            head = "卡密明天到期"
+        else:
+            head = "卡密快到期了"
+        title = QLabel(head); title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a")
+        lay.addWidget(title)
+        big = QLabel(f"剩余 {format_remaining(rem)}" if rem is not None else "")
+        big.setAlignment(Qt.AlignCenter); big.setStyleSheet("font-size:36px;font-weight:bold")
+        lay.addWidget(big)
+        lines = []
+        label = tier_label_of(info)
+        if label:
+            lines.append(f"当前档位：{label}")
+        dur_txt = TIER_DURATION_CN.get(str(info.get("tier") or "")) or ""
+        if dur_txt:
+            lines.append(f"档位时长：{dur_txt}")
+        if info.get("expires"):
+            lines.append(f"到期时间：{_server_time_txt(info['expires'])}")
+        lines.append("到期后软件将不能使用，请提前续费，避免耽误剪辑。")
+        body = QLabel("\n".join(lines)); body.setAlignment(Qt.AlignCenter)
+        lay.addWidget(body); lay.addStretch()
+        row = QHBoxLayout()
+        b_ok = QPushButton("知道了"); b_ok.clicked.connect(self.accept)
+        b_renew = QPushButton("立即续费"); b_renew.setObjectName("loginBtn"); b_renew.clicked.connect(self._renew)
+        row.addWidget(b_ok); row.addWidget(b_renew); lay.addLayout(row)
+    def _renew(self):
+        RenewDialog(self).exec()
+        self.accept()
+
+
+def lic_file():
+    return Path(__file__).resolve().parent / "license.txt"
+
+def state_file():
+    return Path(__file__).resolve().parent / "license_state.json"
+
+def load_state():
+    try: return json.loads(state_file().read_text(encoding="utf-8"))
+    except Exception: return {}
+
+def save_state(st):
+    state_file().write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+
+def _exp_ts(v):
+    try:
+        n = float(v); return n / 1000 if n > 1e12 else n
+    except Exception:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+        except Exception: return 0
+
+def _offline_ok():
+    st = load_state()
+    if st.get("machine") != license_core.machine_code(): return None
+    exp = st.get("expires", "")
+    if _exp_ts(exp) <= time.time(): return None
+    return exp if time.time() - float(st.get("last_check") or 0) <= 7 * 86400 else None
+
+def check_license():
+    f = lic_file(); msg = ""
+    if f.exists():
+        ok, info = license_core.check_key(f.read_text(encoding="utf-8").strip())
+        if ok:
+            _save_license_state(info)
+            li = license_info_from_state(load_state())
+            level = expiry_level(li["remaining_seconds"], li["permanent"])
+            if level == "expired":
+                msg = "卡密已到期，请输入续费的新卡密激活。"
+            else:
+                if level in ("warn3", "day", "hour"):
+                    ExpiryWarnDialog(None, level, li).exec()
+                return "永久有效" if li["permanent"] else (info.get("expires", "已登录") or "已登录")
+        else:
+            if "连接不上" in str(info):
+                off = _offline_ok()
+                if off:
+                    li = license_info_from_state(load_state())
+                    level = expiry_level(li["remaining_seconds"], li["permanent"])
+                    if level in ("warn3", "day", "hour"):
+                        ExpiryWarnDialog(None, level, li).exec()
+                    return off
+            err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
+            msg = "卡密已到期，请输入续费的新卡密激活。" if ("过期" in err or "到期" in err) else err
+    dlg = ActivationDialog(msg)
+    if dlg.exec() == QDialog.Accepted:
+        ok, info = license_core.check_key(lic_file().read_text(encoding="utf-8").strip())
+        if ok:
+            _save_license_state(info)
+            li = license_info_from_state(load_state())
+            if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
+                return None
+            return "永久有效" if info.get("permanent") else (info.get("expires", "已登录") or "已登录")
+        return None
+    return None
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")  # 不用系统原生样式，避免 Windows 深色模式把底色染黑
+    _pal = QPalette()
+    _pal.setColor(QPalette.Window, QColor("#5e0a12")); _pal.setColor(QPalette.WindowText, QColor("#ffe9c4"))
+    _pal.setColor(QPalette.Base, QColor("#5e0a12")); _pal.setColor(QPalette.AlternateBase, QColor("#6e0a16"))
+    _pal.setColor(QPalette.Text, QColor("#ffe9c4")); _pal.setColor(QPalette.Button, QColor("#8f1220"))
+    _pal.setColor(QPalette.PlaceholderText, QColor("#d9b878"))
+    _pal.setColor(QPalette.ButtonText, QColor("#ffe9c4")); _pal.setColor(QPalette.Highlight, QColor("#c0272d"))
+    _pal.setColor(QPalette.HighlightedText, QColor("#fff3d6"))
+    for _role, _c in [(QPalette.WindowText, "#ffe9c4"), (QPalette.Text, "#e6cf9f"),
+                      (QPalette.ButtonText, "#e6cf9f"), (QPalette.Base, "#54060f"),
+                      (QPalette.Button, "#54060f")]:
+        _pal.setColor(QPalette.Disabled, _role, QColor(_c))
+    app.setPalette(_pal)
+    app.setStyleSheet(SKIN_QSS)
+    app.setWindowIcon(app_icon())
+    _tb_filter = _TitleBarFilter(app)
+    app.installEventFilter(_tb_filter)
+    app._tb_filter = _tb_filter  # 防回收
+    def _start_main():
+        if "--selftest" not in sys.argv:
+            exp = check_license()
+            if not exp:
+                app.quit(); return
+        w = Main(); app._main_win = w; w.show()
+        QTimer.singleShot(400, lambda: check_model_on_start(w))
+        QTimer.singleShot(900, lambda: w.start_tutorial())
+        if "--selftest" in sys.argv:
+            items = core.scan(sys.argv[sys.argv.index("--selftest") + 1])
+            w.scan_done(items)
+            w.total_min.setValue(5); w.total_max.setValue(8); w.output_count.setValue(2)
+            payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in items], "options": w.options()}
+            files = core.do_export(payload)
+            print("SELFTEST", [round(core.probe(f)["duration"], 2) for f in files])
+            app.quit()
+    _start_main()  # 打开直接进卡密登录/主界面，无启动特效
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

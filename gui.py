@@ -2830,8 +2830,17 @@ def format_remaining(sec):
         return f"{sec // 60}分钟"
     return f"{sec}秒"
 
-TIER_LABELS_CN = {"hour": "1小时", "day": "1天", "month": "1个月",
-                  "quarter": "1季度", "year": "1年", "forever": "永久", "custom": "自定义"}
+TIER_LABELS_CN = {"trial15": "青铜·15分钟试用", "experience1h": "白银·1小时体验",
+                  "hour": "白银·1小时体验", "day": "黄金·1天", "month": "铂金·1个月",
+                  "quarter": "钻石·1季度", "year": "星耀·1年", "forever": "王者·永久", "custom": "自定义"}
+TIER_DURATION_CN = {"trial15": "15分钟", "experience1h": "1小时", "hour": "1小时", "day": "1天",
+                    "month": "1个月（30天）", "quarter": "1季度（90天）", "year": "1年（365天）", "forever": "永久"}
+def tier_label_of(info):
+    info = info or {}
+    tier = str(info.get("tier") or "")
+    label = str(info.get("tier_label") or "").strip()
+    # 服务端旧版 tier_label 可能是旧名，本地段位名优先
+    return TIER_LABELS_CN.get(tier) or (label if label and label != tier else tier)
 
 def _server_time_txt(v):
     """服务器时间是 UTC 字符串（worker fmt 用 toISOString），转本地时间显示。"""
@@ -2875,9 +2884,7 @@ def license_success_text(info):
     """按卡密实际情况拼登录成功文案：档位中文、剩余实时算、时间转本地。"""
     info = info or {}
     tier = str(info.get("tier") or "")
-    label = str(info.get("tier_label") or "").strip()
-    if not label or label == tier:
-        label = TIER_LABELS_CN.get(tier, label or tier)
+    label = tier_label_of(info)
     if tier == "custom" and info.get("duration_seconds"):
         label = f"自定义（{format_remaining(info['duration_seconds'])}）"
     permanent = bool(info.get("permanent")) or tier == "forever"
@@ -2892,6 +2899,9 @@ def license_success_text(info):
     lines = ["登录成功！"]
     if label:
         lines.append(f"卡密档位：{label}")
+    dur_txt = TIER_DURATION_CN.get(tier) or (format_remaining(info["duration_seconds"]) if info.get("duration_seconds") else "")
+    if dur_txt:
+        lines.append(f"档位时长：{dur_txt}")
     lines.append(f"剩余时间：{rem_txt}")
     lines.append(f"卡密创建时间：{_server_time_txt(info.get('created', '')) or '—'}")
     lines.append(f"卡密激活时间：{_server_time_txt(info.get('activated', '')) or '未激活'}")
@@ -2917,13 +2927,15 @@ def license_info_from_state(st):
     if rem is None and not permanent and expires:
         ts = _exp_ts(expires)
         rem = ts - time.time() if ts else None
-    return {"tier": st.get("tier", "") or "", "permanent": permanent,
+    return {"tier": st.get("tier", "") or "", "tier_label": st.get("tier_label", "") or "",
+            "duration_seconds": st.get("duration_seconds"), "permanent": permanent,
             "remaining_seconds": rem, "expires": expires}
 
 def _save_license_state(info):
     info = info or {}
     st = {"expires": info.get("expires", ""), "machine": license_core.machine_code(),
           "last_check": time.time(), "tier": info.get("tier", ""),
+          "tier_label": info.get("tier_label", ""), "duration_seconds": info.get("duration_seconds"),
           "permanent": bool(info.get("permanent"))}
     if info.get("remaining_seconds") is not None:
         st["remaining_seconds"] = info.get("remaining_seconds")
@@ -2958,7 +2970,7 @@ class RenewDialog(GlassDialog):
         lay.addWidget(title)
         contact = _buy_contact()
         lay.addWidget(QLabel(f"购买续费卡密请联系：{contact}" if contact else "请联系卖家购买续费卡密。"))
-        lay.addWidget(QLabel("买到新卡密后，点下面按钮输入新卡密激活，时长从激活时开始算。\n档位有 1小时 / 1天 / 1个月 / 1个季度 / 1年 / 永久，按需购买。"))
+        lay.addWidget(QLabel("买到新卡密后，点下面按钮输入新卡密激活，时长从激活时开始算。\n段位档位有 青铜·15分钟试用 / 白银·1小时体验 / 黄金·1天 / 铂金·1个月 / 钻石·1季度 / 星耀·1年 / 王者·永久，按需购买。"))
         lay.addStretch()
         row = QHBoxLayout()
         b_close = QPushButton("关闭"); b_close.clicked.connect(self.reject)
@@ -2988,10 +3000,14 @@ class ExpiryWarnDialog(GlassDialog):
         big.setAlignment(Qt.AlignCenter); big.setStyleSheet("font-size:36px;font-weight:bold")
         lay.addWidget(big)
         lines = []
-        if info.get("tier"):
-            lines.append(f"当前档位：{info['tier']}")
+        label = tier_label_of(info)
+        if label:
+            lines.append(f"当前档位：{label}")
+        dur_txt = TIER_DURATION_CN.get(str(info.get("tier") or "")) or ""
+        if dur_txt:
+            lines.append(f"档位时长：{dur_txt}")
         if info.get("expires"):
-            lines.append(f"到期时间：{info['expires']}")
+            lines.append(f"到期时间：{_server_time_txt(info['expires'])}")
         lines.append("到期后软件将不能使用，请提前续费，避免耽误剪辑。")
         body = QLabel("\n".join(lines)); body.setAlignment(Qt.AlignCenter)
         lay.addWidget(body); lay.addStretch()
