@@ -8,11 +8,11 @@ on:
       version:
         description: "新版本号，如 5.80"
         required: true
-        default: "5.89"
+        default: "5.90"
       prev_version:
         description: "上一版版本号（取其完整包做底包），如 5.79"
         required: true
-        default: "5.88"
+        default: "5.89"
   push:
     branches: [main]
     paths: [".github/workflows/release.yml"]
@@ -23,8 +23,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '5.89' }}
-      PREV: ${{ inputs.prev_version || '5.88' }}
+      VERSION: ${{ inputs.version || '5.90' }}
+      PREV: ${{ inputs.prev_version || '5.89' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +98,7 @@ jobs:
       - name: Create or update release
         run: |
           set -euo pipefail
-          NOTES="安装器装前自动关闭旧版，D盘覆盖安装修复。"
+          NOTES="修复打开闪退。"
           ASSET="/tmp/pkg/ai-batch-editor-v${VERSION}-setup.exe"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$ASSET" --clobber
