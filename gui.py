@@ -44,7 +44,54 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QPlainTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
     QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
-    QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget, QSizePolicy)
+    QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget, QSizePolicy, QMenu)
+
+# ---- 下拉菜单 Menu 动效（liquidglass /docs/menu，quick tempo：开250ms/关200ms）----
+# 按钮玻璃长成菜单：弹出层从触发器高度/位置胀开到菜单尺寸并淡入，条目随之落位；
+# Qt 无真折射形变，用几何+透明度弹簧近似（OutBack 过冲约 1/7 再回落）。
+MENU_OPEN_MS = 250
+MENU_CLOSE_MS = 200
+MENU_SIDE_OFFSET = 8
+
+def _glass_grow(widget, anchor_rect=None):
+    """弹出层生长动画：从锚点（触发器）高度胀到自身尺寸，250ms OutBack。"""
+    try:
+        end = widget.geometry()
+        start_h = anchor_rect.height() if anchor_rect else 48
+        start = QRect(end.x(), end.y(), end.width(), max(24, min(start_h, end.height())))
+        widget.setWindowOpacity(0.0)
+        for prop, s, e in (("geometry", start, end), ("windowOpacity", 0.0, 1.0)):
+            anim = QPropertyAnimation(widget, prop.encode(), widget)
+            anim.setDuration(MENU_OPEN_MS); anim.setStartValue(s); anim.setEndValue(e)
+            anim.setEasingCurve(QEasingCurve.OutBack if prop == "geometry" else QEasingCurve.OutCubic)
+            anim.start(QPropertyAnimation.DeleteWhenStopped)
+    except Exception:
+        try: widget.setWindowOpacity(1.0)
+        except Exception: pass
+
+class GlassComboBox(QComboBox):
+    """下拉选择：胶囊触发器 + 圆角24玻璃菜单卡，弹出时玻璃长成菜单。"""
+    def showPopup(self):
+        super().showPopup()
+        view = self.view()
+        popup = view.window() if view else None
+        if popup is not None:
+            # sideOffset 8：菜单与触发器留 8px 间隙（下方放得下时）
+            try:
+                geo = popup.geometry()
+                anchor = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+                if geo.y() >= anchor.bottom() - 2:
+                    popup.move(geo.x(), anchor.bottom() + MENU_SIDE_OFFSET)
+                _glass_grow(popup, anchor)
+            except Exception:
+                pass
+
+
+class GlassMenu(QMenu):
+    """右键/结构菜单：同款玻璃卡，弹出生长、子菜单同规格（QSS 统一）。"""
+    def showEvent(self, event):
+        super().showEvent(event)
+        _glass_grow(self)
 
 CARDS = [
     ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
@@ -271,13 +318,23 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
     background: rgba(10,31,68,90); color: rgba(169,214,245,150);
     border-color: rgba(34,211,238,55); }
-QComboBox::drop-down { border: none; width: 24px; }
+/* 下拉菜单 Menu（liquidglass /docs/menu）：触发器胶囊48，菜单是按钮玻璃长成的
+   圆角24玻璃卡，sideOffset 8，内边距8；条目高44圆角14，hover clear玻璃，
+   选中 tinted 蓝渐变白字，分割线 hairline，勾选/子菜单箭头，destructive 红字 */
+QComboBox:on { background: rgba(14,58,110,205); border: 1px solid #22D3EE; color: #ffffff; }
+QComboBox::drop-down { border: none; width: 40px; }
 QComboBox::down-arrow { width: 0; height: 0; border-left: 6px solid transparent;
     border-right: 6px solid transparent; border-top: 8px solid #22D3EE; }
-QComboBox QAbstractItemView { background: rgba(7,20,46,252);
-    border: 1px solid rgba(34,211,238,140); border-radius: 16px; color: #F2F7FF;
-    selection-background-color: rgba(37,99,235,200);
-    selection-color: #ffffff; outline: none; }
+QComboBox::down-arrow:on { border-top: none; border-bottom: 8px solid #22D3EE; }
+QComboBox QAbstractItemView { background: rgba(10,31,68,242);
+    border: 1px solid rgba(34,211,238,170); border-radius: 24px; color: #F2F7FF;
+    outline: none; padding: 8px; }
+QComboBox QAbstractItemView::item { min-height: 44px; padding: 4px 16px;
+    margin: 2px 0; border-radius: 14px; color: #F2F7FF; }
+QComboBox QAbstractItemView::item:hover { background: rgba(34,211,238,48); color: #ffffff; }
+QComboBox QAbstractItemView::item:selected { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #2563EB, stop:1 #0EA5E9); color: #ffffff; font-weight: bold; }
+QComboBox QAbstractItemView::item:disabled { color: rgba(169,214,245,130); }
 /* 面板素面：列表/文本/表格/分组/页签面不做玻璃，只有控件是玻璃 */
 QListWidget, QTextEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QListView, QTreeView, QTableView {
     background: rgba(8,24,54,150);
@@ -337,12 +394,19 @@ QFileDialog QListView, QFileDialog QTreeView { background: rgba(7,20,46,235); co
     alternate-background-color: rgba(37,99,235,36); }
 QToolTip { background: rgba(7,20,46,252); color: #F2F7FF;
     border: 1px solid rgba(34,211,238,140); border-radius: 12px; padding: 4px 8px; }
-QMenu { background: rgba(7,20,46,252); color: #F2F7FF;
-    border: 1px solid rgba(34,211,238,140); border-radius: 16px; padding: 4px; }
-QMenu::item { padding: 5px 22px; border-radius: 10px; color: #F2F7FF; }
-QMenu::item:selected { background: #2563EB; color: #ffffff; }
+QMenu { background: rgba(10,31,68,242); color: #F2F7FF;
+    border: 1px solid rgba(34,211,238,170); border-radius: 24px; padding: 8px; }
+QMenu::item { min-height: 36px; padding: 6px 36px 6px 16px; margin: 2px 0;
+    border-radius: 14px; color: #F2F7FF; }
+QMenu::item:selected { background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #2563EB, stop:1 #0EA5E9); color: #ffffff; }
 QMenu::item:disabled { color: rgba(169,214,245,130); }
-QMenu::separator { height: 1px; background: rgba(34,211,238,60); margin: 4px 8px; }
+QMenu::item[destructive="true"] { color: #FCA5A5; }
+QMenu::separator { height: 1px; background: rgba(34,211,238,70); margin: 6px 12px; }
+QMenu::indicator { width: 18px; height: 18px; left: 10px; }
+QMenu::indicator:checked { background: #2563EB; border: 1px solid #22D3EE; border-radius: 6px; }
+QMenu::right-arrow { width: 0; height: 0; border-top: 6px solid transparent;
+    border-bottom: 6px solid transparent; border-left: 8px solid #22D3EE; right: 14px; }
 """
 
 
@@ -1203,7 +1267,7 @@ class SimpleMixDialog(GlassDialog):
             ed = QLineEdit(); grid.addWidget(ed, r, 2)
             b1 = QPushButton("选择目录"); b2 = QPushButton("打开目录")
             grid.addWidget(b1, r, 3); grid.addWidget(b2, r, 4)
-            combo = QComboBox(); combo.addItems(["随机不重复", "顺序使用"]); grid.addWidget(combo, r, 5)
+            combo = GlassComboBox(); combo.addItems(["随机不重复", "顺序使用"]); grid.addWidget(combo, r, 5)
             tot = QLabel("总数："); grid.addWidget(tot, r, 6)
             b1.clicked.connect(lambda: self._pick(ed, tot)); b2.clicked.connect(lambda: self._open(ed.text()))
             return chk, ed, combo, tot
@@ -1257,7 +1321,7 @@ class SimpleMixDialog(GlassDialog):
         self.bitrate = QSpinBox(); self.bitrate.setRange(200, 50000); self.bitrate.setValue(5000)
         self.cl_dyn = QRadioButton("动态码率："); self.crf = QSpinBox(); self.crf.setRange(0, 51); self.crf.setValue(23)
         self.trans_on = QCheckBox("加转场")
-        self.transition = QComboBox()
+        self.transition = GlassComboBox()
         for lab, val in [("淡入淡出", "fade"), ("叠化", "dissolve"), ("左滑", "slideleft"), ("擦除", "wipeleft")]: self.transition.addItem(lab, val)
         self.fast = QCheckBox("极速模式[速度更快]")
         for w in [QLabel("清晰度"), self.cl_fixed, self.bitrate, QLabel("kb/s"), self.cl_dyn, self.crf, QLabel("(0~51) 推荐23"), self.trans_on, QLabel("转场效果："), self.transition, self.fast]: r10.addWidget(w)
@@ -1265,18 +1329,18 @@ class SimpleMixDialog(GlassDialog):
         r11 = QHBoxLayout()
         self.mat_res = QLabel("素材分辨率  竖屏：1080*1920")
         self.same_res = QPushButton("设置一样的分辨率"); self.same_res.clicked.connect(self._same_res)
-        self.out_res = QComboBox()
+        self.out_res = GlassComboBox()
         for lab, val in [("高清 1080*1920 竖版", (1080, 1920)), ("高清 1920*1080 横版", (1920, 1080)), ("1080*1080 方版", (1080, 1080)), ("720*1280 竖版", (720, 1280))]: self.out_res.addItem(lab, val)
-        self.name_mode = QComboBox()
+        self.name_mode = GlassComboBox()
         for lab, val in [("按第一个素材文件名", "first"), ("默认文件名", "default")]: self.name_mode.addItem(lab, val)
         for w in [self.mat_res, self.same_res, QLabel("导出分辨率："), self.out_res, QLabel("导出文件名："), self.name_mode]: r11.addWidget(w)
         lay.addLayout(r11)
         r12 = QHBoxLayout()
-        self.gpu = QComboBox()
+        self.gpu = GlassComboBox()
         for lab, val in [("Nvidia显卡", "nvidia"), ("不使用显卡加速", "none")]: self.gpu.addItem(lab, val)
         self.gpu_btn = QPushButton("检测本机显卡"); self.gpu_btn.clicked.connect(self._gpu_check)
         self.flip_on = QCheckBox("左右翻转")
-        self.flip_mode = QComboBox()
+        self.flip_mode = GlassComboBox()
         for lab, val in [("全部左右翻转", "flip"), ("随机左右翻转", "random"), ("间隔左右翻转", "interval")]: self.flip_mode.addItem(lab, val)
         self.flip_mode.setCurrentIndex(1)
         for w in [QLabel("显卡加速："), self.gpu, self.gpu_btn, self.flip_on, self.flip_mode]: r12.addWidget(w)
@@ -1388,13 +1452,13 @@ class ReplaceInsertDialog(GlassDialog):
             b1.clicked.connect(lambda: self._pick(e)); b2.clicked.connect(lambda: self._open(e.text()))
             h.addWidget(e); h.addWidget(b1); h.addWidget(b2); form.addRow(label, w); return e
         self.main_dir = drow("主视频目录"); self.sub_dir = drow("副视频目录（可放图片）")
-        self.mode = QComboBox(); self.mode.addItems(["主副混剪（副叠加到主上）", "主副插入（主播到点插入副）", "主副混剪+插入"]); form.addRow("模式", self.mode)
+        self.mode = GlassComboBox(); self.mode.addItems(["主副混剪（副叠加到主上）", "主副插入（主播到点插入副）", "主副混剪+插入"]); form.addRow("模式", self.mode)
         def num(label, val, mx=600):
             sp = QDoubleSpinBox(); sp.setRange(0, mx); sp.setValue(val); form.addRow(label, sp); return sp
         self.sub_start = num("副视频从第几秒抽取", 0); self.sub_len = num("副视频每次抽取秒数", 2)
         self.sub_gap = num("副视频间隔几秒抽取一次", 0); self.main_start = num("主视频从第几秒开始插入", 3)
         self.main_len = num("主视频每次播放几秒后再次插入", 5); self.opacity = num("副视频透明度", 1.0, 1.0)
-        self.sub_effect = QComboBox(); self.sub_effect.addItems(["图片变大（缩放）", "图片左右移动"]); form.addRow("副图片效果", self.sub_effect)
+        self.sub_effect = GlassComboBox(); self.sub_effect.addItems(["图片变大（缩放）", "图片左右移动"]); form.addRow("副图片效果", self.sub_effect)
         self.out_dir = drow("保存目录"); self.count = QSpinBox(); self.count.setRange(1, 999); self.count.setValue(1); form.addRow("生成数量", self.count)
         lay.addLayout(form)
         btns = QHBoxLayout(); self.start_btn = QPushButton("开始"); self.start_btn.clicked.connect(self._start)
@@ -1444,15 +1508,15 @@ class ModuleDialog(GlassDialog):
         r = QHBoxLayout()
         for w in [self.total_min, QLabel("秒 到"), self.total_max, QLabel("秒随机")]: r.addWidget(w)
         form.addRow("成品时长：", r)
-        self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); form.addRow("画面比例：", self.ratio)
-        self.quality = QComboBox()
+        self.ratio = GlassComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); form.addRow("画面比例：", self.ratio)
+        self.quality = GlassComboBox()
         for lab, val in [("高清", "high"), ("标准", "standard"), ("快速", "fast"), ("小文件", "small")]: self.quality.addItem(lab, val)
         self.quality.setCurrentIndex(1); form.addRow("清晰度：", self.quality)
         self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self._pick_file(self.srt_path))
         r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件：", r)
         self.image_path = QLineEdit(); ib = QPushButton("选择"); ib.clicked.connect(lambda: self._pick_file(self.image_path))
         r = QHBoxLayout(); r.addWidget(self.image_path); r.addWidget(ib); form.addRow("图片/音频文件：", r)
-        self.preset = QComboBox(); self.preset.setEditable(True)
+        self.preset = GlassComboBox(); self.preset.setEditable(True)
         _preset_opts = {"color_preset": [k for k in core.COLOR_PRESETS if not k.isascii()],
                         "subtitle_style": list(core.SUBTITLE_STYLES),
                         "preset_apply": [p["name"] for p in core.list_presets()],
@@ -3164,24 +3228,24 @@ class SettingsDialog(GlassDialog):
         # 剪辑偏好
         lay.addWidget(QLabel("剪辑偏好：保存后立刻生效，混剪/时间轴会按这里的数值走。"))
         form = QFormLayout(); form.setSpacing(8)
-        self.pref_transition = QComboBox()
+        self.pref_transition = GlassComboBox()
         for v in (0.3, 0.5, 0.8, 1.0, 1.5):
             self.pref_transition.addItem(f"{v} 秒" + ("（预设）" if v == 0.5 else ""), v)
         self.pref_transition.setCurrentIndex(max(0, self.pref_transition.findData(self.prefs["transition_seconds"])))
         form.addRow("转场长度", self.pref_transition)
-        self.pref_photo = QComboBox()
+        self.pref_photo = GlassComboBox()
         for v in (2, 3, 4, 5):
             self.pref_photo.addItem(f"{v} 秒" + ("（预设）" if v == 3 else ""), v)
         self.pref_photo.setCurrentIndex(max(0, self.pref_photo.findData(self.prefs["photo_seconds"])))
         form.addRow("照片放进时间轴的长度", self.pref_photo)
-        self.pref_fill = QComboBox(); self.pref_fill.addItem("补上空隙（预设）", True); self.pref_fill.addItem("保留空隙", False)
+        self.pref_fill = GlassComboBox(); self.pref_fill.addItem("补上空隙（预设）", True); self.pref_fill.addItem("保留空隙", False)
         self.pref_fill.setCurrentIndex(0 if self.prefs["delete_fill_gap"] else 1)
         form.addRow("删除片段时", self.pref_fill)
-        self.pref_wheel = QComboBox()
+        self.pref_wheel = GlassComboBox()
         self.pref_wheel.addItem("左右滚动时间（预设）", "scroll_time"); self.pref_wheel.addItem("缩放时间轴", "zoom")
         self.pref_wheel.setCurrentIndex(max(0, self.pref_wheel.findData(self.prefs["wheel_action"])))
         form.addRow("时间轴上的滚轮", self.pref_wheel)
-        self.pref_play = QComboBox()
+        self.pref_play = GlassComboBox()
         self.pref_play.addItem("整页翻过去（预设）", "page"); self.pref_play.addItem("跟随播放头", "follow")
         self.pref_play.setCurrentIndex(max(0, self.pref_play.findData(self.prefs["play_scroll"])))
         form.addRow("播放时，时间轴", self.pref_play)
@@ -3381,8 +3445,8 @@ class TimelineDialog(GlassDialog):
                           ("加贴纸轨", self._add_sticker), ("删贴纸轨", lambda: self.stickers.removeRow(self.stickers.currentRow()))]:
             b = QPushButton(label); b.clicked.connect(fn); r2.addWidget(b)
         r2.addStretch(); lay.addLayout(r2)
-        r.addWidget(QLabel("画面比例")); self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); r.addWidget(self.ratio)
-        r.addWidget(QLabel("转场")); self.trans = QComboBox()
+        r.addWidget(QLabel("画面比例")); self.ratio = GlassComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:5"]); r.addWidget(self.ratio)
+        r.addWidget(QLabel("转场")); self.trans = GlassComboBox()
         self.trans.addItem("无", "none")
         for lab, val in core.TRANSITIONS.items():
             self.trans.addItem(lab, val)
@@ -3559,7 +3623,7 @@ class CaptionEditorDialog(GlassDialog):
         r = QHBoxLayout()
         b = QPushButton("加一条"); b.clicked.connect(lambda: self._add_row(0, 2, "新字幕")); r.addWidget(b)
         b = QPushButton("删选中"); b.clicked.connect(lambda: self.table.removeRow(self.table.currentRow())); r.addWidget(b)
-        r.addWidget(QLabel("字幕样式")); self.style = QComboBox(); self.style.addItems(list(core.SUBTITLE_STYLES)); r.addWidget(self.style)
+        r.addWidget(QLabel("字幕样式")); self.style = GlassComboBox(); self.style.addItems(list(core.SUBTITLE_STYLES)); r.addWidget(self.style)
         self.burn = QCheckBox("同时烧录成片"); self.burn.setChecked(True); r.addWidget(self.burn)
         self.export_btn = QPushButton("导出字幕"); self.export_btn.setObjectName("goBtn")
         self.export_btn.clicked.connect(self._export); r.addWidget(self.export_btn); r.addStretch(); lay.addLayout(r)
@@ -4007,7 +4071,7 @@ class ThemePage(QWidget):
         self.opening = QLineEdit(); style_glass_input(self.opening); self.opening.setPlaceholderText("不写就照影片内容自动开头")
         sl.addWidget(self.opening)
         sl.addWidget(QLabel("影片长度："))
-        self.length = QComboBox()
+        self.length = GlassComboBox()
         for label, lo, hi in [("短一点（约30秒）", 25, 40), ("适中（约1分钟）", 50, 75),
                               ("长一点（约2分钟）", 100, 140)]:
             self.length.addItem(label, (lo, hi))
@@ -4216,7 +4280,7 @@ class Main(QMainWindow):
         form = QFormLayout(panel); form.setSpacing(GLASS_GAP)
         form.setContentsMargins(6, 6, 6, 6)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        self.mode_combo = QComboBox()
+        self.mode_combo = GlassComboBox()
         for label, val in [("批量混剪", "batch_mix"), ("批量分割", "split"), ("片段拼接", "concat"), ("多屏拼接", "grid")]: self.mode_combo.addItem(label, val)
         form.addRow("剪辑模式", self.mode_combo)
         self.output_count = QSpinBox(); self.output_count.setRange(1, 500); self.output_count.setValue(5)
@@ -4241,22 +4305,22 @@ class Main(QMainWindow):
             form.addRow("", r); self.add_dirs[key] = (c, e)
         self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 2); self.bgvol.setSingleStep(0.1); self.bgvol.setValue(0.3)
         form.addRow("背景音量", self.bgvol)
-        self.ratio = QComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:3", "3:4", "原比例"])
+        self.ratio = GlassComboBox(); self.ratio.addItems(["9:16", "16:9", "1:1", "4:3", "3:4", "原比例"])
         form.addRow("画面比例", self.ratio)
-        self.quality = QComboBox()
+        self.quality = GlassComboBox()
         for label, val in [("高清", "high"), ("标准", "medium"), ("小文件", "small")]: self.quality.addItem(label, val)
         form.addRow("清晰度", self.quality)
-        self.duration_mode = QComboBox()
+        self.duration_mode = GlassComboBox()
         for label, val in [("随机抽取", "random"), ("百分比抽取", "percent"), ("智能选段", "smart")]: self.duration_mode.addItem(label, val)
         form.addRow("时长抽取", self.duration_mode)
-        self.transition = QComboBox()
+        self.transition = GlassComboBox()
         self.transition.addItem("无转场", "none")
         for label, val in core.TRANSITIONS.items(): self.transition.addItem(label, val)
         form.addRow("转场", self.transition)
-        self.flip = QComboBox()
+        self.flip = GlassComboBox()
         for label, val in [("不翻转", "none"), ("左右翻转", "flip"), ("随机翻转", "random"), ("间隔翻转", "interval")]: self.flip.addItem(label, val)
         form.addRow("左右翻转", self.flip)
-        self.color = QComboBox()
+        self.color = GlassComboBox()
         for label, val in [("原色", "none"), ("鲜艳", "vivid"), ("暖色", "warm"), ("冷色", "cool"), ("柔和", "soft"), ("黑白", "bw")]: self.color.addItem(label, val)
         form.addRow("调色", self.color)
         self.checks = {}
