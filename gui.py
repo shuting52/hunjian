@@ -143,26 +143,30 @@ QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 #4a060e, stop:0.5 #800e1a, stop:1 #b01c22); }
 QWidget { background: transparent; }
 QLabel { background: transparent; color: #ffe9c4; }
-QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #ffd98a; }
+QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #ffe9c4; background: rgba(74,6,14,205); border: 1px solid rgba(255,205,110,190); border-radius: 16px; padding: 8px 16px; }
 QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #ffd98a; }
 QLabel#statusDot { font-size: 16px; color: #e8b34b; }
+QLabel#licLabel { color: #ffe9c4; font-weight: bold; background: rgba(74,6,14,215);
+    border: 1px solid rgba(255,205,110,200); border-radius: 12px; padding: 6px 8px; }
 QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 rgba(232,69,44,235), stop:0.5 rgba(192,39,45,235), stop:1 rgba(143,18,32,240));
     color: #ffe9c4; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
     border: 1px solid rgba(255,217,138,235); }
 QFrame#glassCard { background: rgba(255,244,220,215); border: 1px solid rgba(255,205,110,230);
     border-radius: 20px; }
-QPushButton { background: rgba(255,244,220,210); border: 1px solid rgba(255,205,110,235);
+QPushButton { background: #fff4dc; border: 1px solid rgba(255,205,110,235);
     border-radius: 16px; padding: 6px 16px; font-weight: bold; color: #7a1414; }
 QPushButton:hover { background: rgba(255,250,235,245); border-color: #ffd98a; }
 QPushButton:pressed { background: rgba(255,224,170,240); }
-QPushButton:disabled { background: rgba(255,244,220,90); border-color: rgba(255,205,110,110); color: rgba(255,233,196,150); }
+QPushButton:disabled { background: #e8d9bd; border-color: rgba(255,205,110,170); color: #8a4a3a; }
 QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); color: #ffe9c4;
     border-color: rgba(255,217,138,245); }
 QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
-QPushButton#cardBtn { background: rgba(255,244,220,215); border: 1px solid rgba(255,205,110,230);
-    border-radius: 20px; padding: 10px; font-size: 15px; color: #7a1414; }
+QPushButton#cardBtn { background: #fff4dc; border: 1px solid rgba(255,205,110,235);
+    border-radius: 20px; padding: 10px; font-size: 15px; font-weight: bold; color: #5a0f14; }
+QPushButton#cardBtn:disabled { background: #e8d9bd; border-color: rgba(255,205,110,180); color: #7a3a2e; }
+QPushButton#catBtn:disabled { background: #e8d9bd; color: #7a3a2e; }
 QPushButton#cardBtn:hover { background: rgba(255,250,235,248); border: 1px solid #ffd98a;
     color: #a31621; }
 QPushButton#cardBtn:pressed { background: rgba(255,224,170,245); }
@@ -187,7 +191,7 @@ QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
 QPushButton#loginBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
 QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,244,220,225);
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: #fff6e2;
     border: 1px solid rgba(255,205,110,240); border-radius: 14px; padding: 4px 12px; min-height: 26px;
     color: #5a0f14; selection-background-color: #e8b34b; selection-color: #5a0f14; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
@@ -198,7 +202,7 @@ QComboBox::down-arrow { width: 0; height: 0; border-left: 6px solid transparent;
 QComboBox QAbstractItemView { background: rgba(255,246,226,250); border: 1px solid rgba(232,179,75,240);
     border-radius: 12px; color: #7a1414; selection-background-color: rgba(232,179,75,200);
     selection-color: #5a0f14; outline: none; }
-QListWidget, QTextEdit, QTableWidget { background: rgba(255,246,226,228);
+QListWidget, QTextEdit, QTableWidget { background: #fff6e2;
     border: 1px solid rgba(255,205,110,235); border-radius: 18px; padding: 6px; color: #5a0f14;
     alternate-background-color: rgba(255,236,205,200); gridline-color: rgba(192,39,45,70); }
 QListWidget::item { border-radius: 10px; padding: 4px 8px; color: #5a0f14; }
@@ -213,6 +217,10 @@ QTabBar::tab { background: rgba(255,244,220,150); border: 1px solid rgba(255,205
 QTabBar::tab:selected { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #e8452c, stop:1 #8f1220); color: #ffe9c4; border-color: rgba(255,217,138,245); }
 QCheckBox, QRadioButton { background: transparent; spacing: 6px; color: #ffe9c4; }
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+    background: #e8d9bd; color: #7a3a2e; border-color: rgba(255,205,110,170); }
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: rgba(255,233,196,205); }
+QListWidget:disabled, QTextEdit:disabled, QTableWidget:disabled { background: #f3e5c8; color: #7a3a2e; }
 QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
 QCheckBox::indicator { border: 1px solid rgba(255,205,110,235); border-radius: 6px; background: rgba(255,244,220,220); }
 QCheckBox::indicator:checked { background: #c0272d; border-color: #ffd98a; }
@@ -342,12 +350,12 @@ def paint_newyear(pa, rect, t=0.0):
     _draw_firework(pa, w * 0.68, h * 0.12, 40, QColor(255, 168, 188), 130)
     _draw_firework(pa, w * 0.14, h * 0.78, 48, QColor(255, 205, 110), 110)
     sway = math.sin(t * 1.4) * 4
-    _draw_lantern(pa, 64, 34, 86, 72, sway)
-    _draw_lantern(pa, w - 64, 34, 86, 72, -sway)
-    _draw_lantern(pa, 150, 16, 54, 46, -sway * 0.7)
-    _draw_lantern(pa, w - 150, 16, 54, 46, sway * 0.7)
+    # 灯笼只挂极边角小号，避开顶部标题/头像/右上按钮区（曾压住标题）
+    if w >= 760:
+        _draw_lantern(pa, 30, 30, 44, 38, sway * 0.6)
+        _draw_lantern(pa, w - 30, 30, 44, 38, -sway * 0.6)
     _draw_plum(pa, -6, h - 26, 1.0, flip=1)
-    _draw_plum(pa, w + 6, 66, 0.85, flip=-1)
+    _draw_plum(pa, w + 6, 150, 0.8, flip=-1)  # 右上梅花下移，避开按钮区
     pa.save()
     pa.setPen(QColor(255, 205, 110, 46))
     pa.setFont(QFont("Microsoft YaHei", 92, QFont.Bold))
@@ -2341,7 +2349,7 @@ class Main(QMainWindow):
     def build(self):
         root = GlassWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root)
-        top = QHBoxLayout()
+        top = QHBoxLayout(); top.setSpacing(12)
         # 吉祥物头像：圆形裁切 + 呼吸浮动动画（只动位置，不卡界面）
         mascot_box = QWidget(); mascot_box.setFixedSize(64, 64)
         self.mascot = QLabel(mascot_box); self.mascot.setFixedSize(56, 56)
@@ -2496,10 +2504,14 @@ class Main(QMainWindow):
         stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
         unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind); self.unbind_btn = unbindb
         self.lic_label = QLabel(self._lic_text())
+        self.lic_label.setObjectName("licLabel")
+        self.lic_label.setWordWrap(True)  # 到期文字完整换行显示，不截断
+        self.lic_label.setAlignment(Qt.AlignCenter)
+        self.lic_label.setMinimumHeight(44)
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
         self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn")
         self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
-        vb = QVBoxLayout(); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label); vb.addWidget(self.renew_btn)
+        vb = QVBoxLayout(); vb.setSpacing(8); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label); vb.addWidget(self.renew_btn)
         ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
@@ -2681,7 +2693,7 @@ class Main(QMainWindow):
             if self.windowTitle() != title:
                 self.setWindowTitle(title)
             level = expiry_level(info["remaining_seconds"], info["permanent"])
-            self.lic_label.setStyleSheet("color:#ffd98a;font-weight:bold" if level in ("warn3", "day", "hour", "expired") else "")
+            self.lic_label.setStyleSheet("color:#ffd98a;" if level in ("warn3", "day", "hour", "expired") else "")
             if level == "expired":
                 self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
             elif self._lic_locked and not self._lic_expired_now():
@@ -3183,6 +3195,10 @@ def main():
     _pal.setColor(QPalette.Text, QColor("#5a0f14")); _pal.setColor(QPalette.Button, QColor("#fff4dc"))
     _pal.setColor(QPalette.ButtonText, QColor("#7a1414")); _pal.setColor(QPalette.Highlight, QColor("#e8b34b"))
     _pal.setColor(QPalette.HighlightedText, QColor("#5a0f14"))
+    for _role, _c in [(QPalette.WindowText, "#ffe9c4"), (QPalette.Text, "#7a3a2e"),
+                      (QPalette.ButtonText, "#7a3a2e"), (QPalette.Base, "#f3e5c8"),
+                      (QPalette.Button, "#e8d9bd")]:
+        _pal.setColor(QPalette.Disabled, _role, QColor(_c))
     app.setPalette(_pal)
     app.setStyleSheet(SKIN_QSS)
     app.setWindowIcon(app_icon())
