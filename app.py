@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import hashlib, json, math, os, random, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import hashlib, json, math, os, random, re, shutil, subprocess, sys, threading, time, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -7,7 +7,13 @@ BASE = Path(__file__).resolve().parent
 CACHE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ai-batch-editor-cache"; OUT = BASE / "outputs"; TMP = BASE / "tmp"; IMPORTS = BASE / "imports"
 for d in (CACHE, OUT, TMP, IMPORTS): d.mkdir(parents=True, exist_ok=True)
 FONT_CANDIDATES = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/msyhbd.ttc", "/System/Library/Fonts/PingFang.ttc"]
-FONT = next((f for f in FONT_CANDIDATES if Path(f).exists()), FONT_CANDIDATES[0])
+FONT_CANDIDATES += ["C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/Deng.ttf", "C:/Windows/Fonts/msyhbd.ttc"]
+FONT = next((f for f in FONT_CANDIDATES if Path(f).exists()), "")
+def _font_arg():
+    # 字体文件不存在时不传fontfile（让ffmpeg用默认字体），传不存在的路径会让整条渲染失败
+    return f"fontfile='{_esc(FONT)}':" if FONT and Path(FONT).exists() else ""
+def _uniq(prefix, suffix=""):
+    return f"{prefix}_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}{suffix}"
 def _esc(p): return p.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (1080, 1080), "4:5": (864, 1080)}
@@ -49,19 +55,30 @@ def _ffprobe_bin():
     cand = BASE / "ffmpeg" / "bin" / "ffprobe"
     if cand.exists() and os.access(cand, os.X_OK): return str(cand)
     return "ffprobe"
-def run(cmd):
+def run(cmd, timeout=None):
     check_stop()
     cmd = list(cmd)
-    if cmd and cmd[0] == "ffmpeg": cmd[0] = _ffmpeg_bin()
+    if cmd and cmd[0] == "ffmpeg":
+        cmd[0] = _ffmpeg_bin()
+        if "-nostdin" not in cmd: cmd.insert(1, "-nostdin")  # 防ffmpeg等stdin输入假死
     elif cmd and cmd[0] == "ffprobe": cmd[0] = _ffprobe_bin()
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+    except FileNotFoundError:
+        raise RuntimeError(f"找不到程序：{cmd[0] if cmd else ''}，请确认 ffmpeg 已随软件一起安装")
     with _PLOCK: _PROCS.add(p)
-    try: out, err = p.communicate()
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try: p.communicate(timeout=10)
+        except Exception: pass
+        raise RuntimeError(f"命令超时（>{timeout}秒）已终止：{Path(str(cmd[0])).name if cmd else ''}")
     finally:
         with _PLOCK: _PROCS.discard(p)
     check_stop()
     if p.returncode != 0:
-        raise RuntimeError((err or out)[-3000:])
+        raise RuntimeError((err or out or f"命令失败，退出码{p.returncode}")[-3000:])
     return out
 
 _PROBE_CACHE = {}
@@ -70,14 +87,27 @@ def probe(path):
         _ck = (str(path), Path(path).stat().st_mtime, Path(path).stat().st_size)
         if _ck in _PROBE_CACHE: return dict(_PROBE_CACHE[_ck])
     except Exception: _ck = None
-    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration,bit_rate:stream=codec_type,width,height,r_frame_rate:stream_tags=rotate:stream_side_data=rotation", "-of", "json", str(path)])
+    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration,bit_rate:stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration:stream_tags=rotate:stream_side_data=rotation", "-of", "json", str(path)], timeout=120)
     data = json.loads(out)
     v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
     fps = 30.0
-    try:
-        n, d = v.get("r_frame_rate", "30/1").split("/"); fps = float(n) / float(d or 1)
+    for _rk in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            n, d = str(v.get(_rk) or "0/1").split("/"); _f = float(n) / float(d or 1)
+            if _f > 0: fps = _f; break
+        except Exception: pass
+    _rot = 0
+    try: _rot = int(float((v.get("tags") or {}).get("rotate") or 0))
     except Exception: pass
-    _res = {"path": str(path), "name": Path(path).name, "duration": float(data.get("format", {}).get("duration") or 0), "width": int(v.get("width") or 0), "height": int(v.get("height") or 0), "fps": round(fps, 3), "has_audio": any(s.get("codec_type") == "audio" for s in data.get("streams", [])), "bit_rate": int(float(data.get("format", {}).get("bit_rate") or 0)), "rotation": int((v.get("tags") or {}).get("rotate") or 0)}
+    if not _rot:
+        for _sd in (v.get("side_data_list") or []):
+            try:
+                if _sd.get("rotation") is not None: _rot = int(float(_sd["rotation"])); break
+            except Exception: pass
+    _w, _h = int(v.get("width") or 0), int(v.get("height") or 0)
+    if abs(_rot) % 180 == 90: _w, _h = _h, _w  # 竖拍旋转视频：宽高按显示方向
+    _dur = float(data.get("format", {}).get("duration") or 0) or float(v.get("duration") or 0)
+    _res = {"path": str(path), "name": Path(path).name, "duration": _dur, "width": _w, "height": _h, "fps": round(fps, 3), "has_audio": any(s.get("codec_type") == "audio" for s in data.get("streams", [])), "bit_rate": int(float(data.get("format", {}).get("bit_rate") or 0)), "rotation": _rot}
     if _ck: _PROBE_CACHE[_ck] = dict(_res)
     return _res
 
@@ -97,8 +127,11 @@ def resolve_folder(folder):
         cand = base / name
         if cand.is_dir(): return cand
         if base.exists():
-            for hit in base.rglob(name):
-                if hit.is_dir(): return hit
+            try:
+                for hit in base.rglob(name):
+                    if hit.is_dir(): return hit
+            except (PermissionError, OSError):
+                pass
     raise FileNotFoundError(f"没找到这个文件夹：{raw}。请填完整路径，例如 C:\\Users\\你的名字\\Desktop\\素材")
 
 def scan(folder, recursive=True):
@@ -167,10 +200,14 @@ def pick_file_native(kind="all"):
     return {"file": out.splitlines()[-1].strip()}
 
 def thumb(path, t):
-    key = hashlib.sha1(f"{path}|{t:.2f}".encode()).hexdigest()
+    try: _st = Path(path).stat(); _sig = f"{_st.st_mtime}|{_st.st_size}"
+    except Exception: _sig = ""
+    key = hashlib.sha1(f"{path}|{_sig}|{max(0.0, float(t or 0)):.2f}".encode()).hexdigest()
     out = CACHE / f"{key}.jpg"
-    if not out.exists():
-        run(["ffmpeg", "-y", "-ss", str(max(0, t)), "-i", str(path), "-frames:v", "1", "-vf", "scale=240:-1", "-q:v", "4", str(out)])
+    if not out.exists() or out.stat().st_size == 0:
+        _tmp = CACHE / _uniq("thumb", ".jpg")
+        run(["ffmpeg", "-y", "-ss", str(max(0.0, float(t or 0))), "-i", str(path), "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "4", str(_tmp)], timeout=60)
+        if _tmp.exists(): _tmp.replace(out)
     return out
 
 def ratio_filter(ratio):
@@ -178,18 +215,44 @@ def ratio_filter(ratio):
     w, h = RATIOS[ratio]
     return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p"
 
-def subtitle_filter(text, opts=None):
-    if not text.strip(): return ""
+def subtitle_filter(text, opts=None, dur=None):
+    """烧录字幕drawtext片段（带前导逗号）。长句按时长分块轮显，不截断、不溢出；
+    无时长时自动换行。路径必须转义：Windows盘符冒号不转义ffmpeg直接解析失败。"""
+    text = str(text or "").strip()
+    if not text: return ""
     opts = opts or {}
-    tf = TMP / f"sub_{int(time.time()*1000)}.txt"; tf.write_text(text.strip(), encoding="utf-8")
-    size = int(float(opts.get("subsize") or 46)); color = str(opts.get("subcolor") or "#ffffff").lstrip("#")
-    if len(color) == 6: color = "0x" + color
-    border = int(float(opts.get("subborder") or 3)); pos = opts.get("subpos") or "bottom"
-    x = "40" if pos == "left" else "(w-text_w)/2"; y = "(h-text_h)/2" if pos == "center" else "h-130"
-    return f",drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={size}:fontcolor={color}:borderw={border}:bordercolor=black:x={x}:y={y}"
+    try: size = int(float(opts.get("subsize") or 46))
+    except Exception: size = 46
+    size = max(12, min(120, size))
+    color = str(opts.get("subcolor") or "#ffffff").strip().lstrip("#")
+    color = "0x" + color if re.fullmatch(r"[0-9a-fA-F]{6}", color) else "white"
+    try: border = int(float(opts.get("subborder") or 3))
+    except Exception: border = 3
+    border = max(0, min(12, border))
+    pos = opts.get("subpos") or "bottom"
+    x = "40" if pos == "left" else "(w-text_w)/2"
+    y = "(h-text_h)/2" if pos == "center" else ("40" if pos == "top" else "h-text_h-40")
+    clean = " ".join(text.split()) if re.search(r"[A-Za-z] [A-Za-z]", text) else re.sub(r"\s+", "", text)
+    chunks = [(clean, None, None)]
+    if dur and float(dur) > 0 and len(clean) > 16:
+        n = max(2, math.ceil(len(clean) / 14))
+        per = math.ceil(len(clean) / n)
+        chunks = [(clean[i*per:(i+1)*per], float(dur) * i / n, float(dur) * (i + 1) / n)
+                  for i in range(n) if clean[i*per:(i+1)*per]]
+    elif len(clean) > 16:
+        chunks = [("\n".join(clean[i:i+16] for i in range(0, len(clean), 16)), None, None)]
+    out = ""
+    for part, cs, ce in chunks:
+        tf = TMP / _uniq("sub", ".txt"); tf.write_text(part, encoding="utf-8")
+        en = f":enable='between(t\\,{cs:.2f}\\,{ce:.2f})'" if cs is not None else ""
+        out += (f",drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:"
+                f"fontsize={size}:fontcolor={color}:borderw={border}:bordercolor=black:x={x}:y={y}{en}")
+    return out
 
 def export_segment(path, start, end, opts, out):
-    info = probe(path); dur = max(0.2, end - start); freeze = float(opts.get("freeze") or 0); fade = float(opts.get("fade") or 0)
+    opts = opts or {}
+    start = max(0.0, float(start or 0)); end = max(start + 0.2, float(end or 0))
+    info = probe(path); dur = max(0.2, end - start); freeze = max(0.0, float(opts.get("freeze") or 0)); fade = max(0.0, float(opts.get("fade") or 0))
     total = dur + freeze
     fill = opts.get("fill", "crop")
     if fill in ("pad", "color") and opts.get("ratio") in RATIOS:
@@ -199,21 +262,27 @@ def export_segment(path, start, end, opts, out):
     else:
         vf = ratio_filter(opts.get("ratio", "9:16"))
         if opts.get("out_w") and opts.get("out_h"):
-            _w, _h = int(opts["out_w"]), int(opts["out_h"]); vf = f"scale={_w}:{_h}:force_original_aspect_ratio=increase,crop={_w}:{_h},fps=30,setsar=1,format=yuv420p"
-    if "[vout]" not in vf:
+            _w, _h = max(2, int(opts["out_w"]) // 2 * 2), max(2, int(opts["out_h"]) // 2 * 2); vf = f"scale={_w}:{_h}:force_original_aspect_ratio=increase,crop={_w}:{_h},fps=30,setsar=1,format=yuv420p"
+    _extra = ""
+    if True:
         fm = opts.get("flip") or "none"
         do_flip = fm == "flip" or (fm == "random" and (hash((str(path), round(start, 1))) % 2 == 0)) or (fm == "interval" and int(opts.get("flip_index") or 0) % 2 == 1)
-        if do_flip: vf += ",hflip"
+        if do_flip: _extra += ",hflip"
         cp = opts.get("color_preset") or "none"
-        if cp in COLOR_PRESETS: vf += "," + COLOR_PRESETS[cp]
-        elif cp == "vivid": vf += ",eq=saturation=1.35:contrast=1.08"
-        elif cp == "warm": vf += ",colorbalance=rs=.12:gs=.04:bs=-.12,eq=saturation=1.1"
-        elif cp == "cool": vf += ",colorbalance=rs=-.1:bs=.12,eq=saturation=1.05"
-        elif cp == "bw": vf += ",hue=s=0"
-        elif cp == "soft": vf += ",eq=brightness=.03:contrast=.95:saturation=.9"
-        vf += subtitle_filter(opts.get("subtitle", ""), opts)
-        if freeze > 0: vf += f",tpad=stop_mode=clone:stop_duration={freeze}"
-        if fade > 0: vf += f",fade=t=in:st=0:d={fade},fade=t=out:st={max(0,total-fade):.3f}:d={fade}"
+        if cp in COLOR_PRESETS: _extra += "," + COLOR_PRESETS[cp]
+        elif cp == "vivid": _extra += ",eq=saturation=1.35:contrast=1.08"
+        elif cp == "warm": _extra += ",colorbalance=rs=.12:gs=.04:bs=-.12,eq=saturation=1.1"
+        elif cp == "cool": _extra += ",colorbalance=rs=-.1:bs=.12,eq=saturation=1.05"
+        elif cp == "bw": _extra += ",hue=s=0"
+        elif cp == "soft": _extra += ",eq=brightness=.03:contrast=.95:saturation=.9"
+        _extra += subtitle_filter(opts.get("subtitle", ""), opts, dur=total)
+        if freeze > 0: _extra += f",tpad=stop_mode=clone:stop_duration={freeze}"
+        if fade > 0: _extra += f",fade=t=in:st=0:d={fade},fade=t=out:st={max(0,total-fade):.3f}:d={fade}"
+    if "[vout]" in vf:
+        # blur填充是filter_complex图：附加效果接在[vout]之后再输出（旧版整段丢字幕/翻转/定格）
+        if _extra: vf = vf.replace("[vout]", "[vbase]") + f";[vbase]{_extra.lstrip(chr(44))}[vout]"
+    else:
+        vf += _extra
     crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
     if opts.get("clarity_mode") == "dynamic" and str(opts.get("crf", "")).strip() != "": crf = str(max(0, min(51, int(float(opts["crf"])))))
     cmd = ["ffmpeg", "-y", "-ss", str(start), "-to", str(end), "-i", str(path)]
@@ -242,7 +311,7 @@ def _nvenc_ok():
     global _NVENC_OK
     if _NVENC_OK is not None: return _NVENC_OK
     try:
-        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"], capture_output=True, creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=_NW, startupinfo=_SI)
         _NVENC_OK = r.returncode == 0
     except Exception: _NVENC_OK = False
     return _NVENC_OK
@@ -251,12 +320,20 @@ def _use_nvenc(opts=None):
     return _nvenc_ok()
 
 def export_mix_single(seq, opts, out):
+    if not seq: raise ValueError("没有可合成的片段")
+    opts = opts or {}
     paths = []
     for p, st, en, sub in seq:
         if p not in paths: paths.append(p)
     idx = {p: i for i, p in enumerate(paths)}
     cmd = ["ffmpeg", "-y"]
     for p in paths: cmd += ["-i", str(p)]
+    _has_audio = {p: bool(probe(p).get("has_audio")) for p in paths}
+    _silent_idx = {}
+    for p in paths:
+        if not _has_audio[p]:
+            _silent_idx[p] = len(paths) + len(_silent_idx)
+            cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     vf = []; af = []; durs = []
     for k, (p, st, en, sub) in enumerate(seq):
         i = idx[p]; d = max(0.2, en - st); durs.append(d)
@@ -269,12 +346,15 @@ def export_mix_single(seq, opts, out):
         elif cp == "cool": chain += ",colorbalance=rs=-.1:bs=.12,eq=saturation=1.05"
         elif cp == "bw": chain += ",hue=s=0"
         elif cp == "soft": chain += ",eq=brightness=.03:contrast=.95:saturation=.9"
-        if sub: chain += subtitle_filter(sub, opts)
+        if sub: chain += subtitle_filter(sub, opts, dur=d)
         chain += f"[v{k}]"; vf.append(chain)
         _ln = ",dynaudnorm=f=100:g=5:p=0.9:m=20,aresample=48000" if opts.get("loudnorm") else ""
-        af.append(f"[{i}:a]atrim=start={st:.3f}:end={en:.3f},asetpts=PTS-STARTPTS,aresample=48000{_ln}[a{k}]")
+        if _has_audio[p]:
+            af.append(f"[{i}:a]atrim=start={st:.3f}:end={en:.3f},asetpts=PTS-STARTPTS,aresample=48000{_ln}[a{k}]")
+        else:
+            af.append(f"[{_silent_idx[p]}:a]atrim=0:{d:.3f},asetpts=PTS-STARTPTS,aresample=48000[a{k}]")
     trans = opts.get("transition") or "none"
-    if trans in ("fade", "dissolve", "slideleft", "wipeleft") and len(seq) > 1:
+    if trans in ("fade", "dissolve", "slideleft", "wipeleft") and len(seq) > 1 and min(durs) > 0.35:
         td = 0.3; offset = durs[0] - td
         vf.append(f"[v0][v1]xfade=transition={trans}:duration={td}:offset={offset:.3f}[vx1]"); af.append(f"[a0][a1]acrossfade=d={td}:c1=qsin:c2=qsin[ax1]")
         for k in range(2, len(seq)):
@@ -295,8 +375,10 @@ def export_mix_single(seq, opts, out):
     run(base + ["-c:v", "libx264", "-profile:v", "high", "-preset", preset, "-crf", crf, str(out)]); return out
 
 def concat_files(files, out, opts):
+    files = [f for f in (files or []) if f]
+    if not files: raise ValueError("没有可拼接的文件")
     trans = (opts or {}).get("transition") or "none"
-    if trans in ("fade", "dissolve", "slideleft", "wipeleft") and len(files) > 1:
+    if trans in ("fade", "dissolve", "slideleft", "wipeleft") and len(files) > 1 and all(probe(f).get("has_audio") for f in files):
         try:
             td = 0.3; durs = [float(probe(f).get("duration") or 0) for f in files]
             cmd = ["ffmpeg", "-y"]
@@ -311,8 +393,8 @@ def concat_files(files, out, opts):
             cmd += ["-filter_complex", ";".join(vf + af), "-map", f"[vx{last}]", "-map", f"[ax{last}]", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", crf, "-preset", preset, "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(out)]
             run(cmd); return out
         except Exception: pass
-    lst = TMP / f"concat_{int(time.time()*1000)}.txt"
-    lst.write_text("".join(f"file '{Path(f).resolve()}'\n" for f in files), encoding="utf-8")
+    lst = TMP / _uniq("concat", ".txt")
+    lst.write_text("".join("file '" + str(Path(f).resolve()).replace("'", "'\\''") + "'\n" for f in files), encoding="utf-8")
     crf, preset = QUALITY.get(opts.get("quality", "standard"), QUALITY["standard"])
     af = ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"] if (opts or {}).get("loudnorm") else []
     if not af:
@@ -334,7 +416,7 @@ def export_grid(items, opts):
     if not chosen: raise ValueError("没有可合成的素材")
     if len(chosen) == 1: return export_segment(chosen[0][0], chosen[0][1], chosen[0][2], opts, OUT / f"grid_{int(time.time())}.mp4")
     cols = int(opts.get("grid_cols") or math.ceil(math.sqrt(len(chosen)))); cols = max(1, min(len(chosen), cols)); rows = math.ceil(len(chosen) / cols)
-    W, H = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); cw, ch = W // cols, H // rows
+    W, H = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); cw, ch = max(2, W // cols // 2 * 2), max(2, H // rows // 2 * 2)
     dur = min(max(0.5, e - s) for _, s, e in chosen); dur = min(dur, 20)
     cmd = ["ffmpeg", "-y"]; filters = []
     for i, (p, s, e) in enumerate(chosen):
@@ -375,8 +457,11 @@ def frame_stats(path):
     if cache.exists():
         try: return json.loads(cache.read_text(encoding="utf-8"))
         except Exception: pass
-    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vf", "fps=2,scale=48:48,format=gray", "-f", "rawvideo", "-"]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NW, startupinfo=_SI)
+    cmd = [_ffmpeg_bin(), "-nostdin", "-v", "error", "-i", str(path), "-vf", "fps=2,scale=48:48,format=gray", "-f", "rawvideo", "-"]
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900, creationflags=_NW, startupinfo=_SI)
+    except Exception:
+        return []
     raw = proc.stdout; size = 48 * 48; stats = []; prev = None
     for i in range(0, len(raw) - size + 1, size):
         fr = raw[i:i+size]; n = len(fr); mean = sum(fr) / n
@@ -389,7 +474,9 @@ def frame_stats(path):
         if std < 7: score -= 35
         if diff < 0.8: score -= 12
         stats.append({"t": round(len(stats) * 0.5, 2), "mean": round(mean, 2), "std": round(std, 2), "diff": round(diff, 2), "score": round(score, 2)})
-    cache.write_text(json.dumps(stats), encoding="utf-8")
+    if stats:
+        try: cache.write_text(json.dumps(stats), encoding="utf-8")
+        except Exception: pass
     return stats
 
 
@@ -401,14 +488,19 @@ def audio_stats(path):
     if cache.exists():
         try: return json.loads(cache.read_text(encoding="utf-8"))
         except Exception: pass
-    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NW, startupinfo=_SI)
+    cmd = [_ffmpeg_bin(), "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900, creationflags=_NW, startupinfo=_SI)
+    except Exception:
+        return []
     raw = proc.stdout; stats = []; step = 8000 * 2
     for i in range(0, len(raw) - step + 1, step):
         chunk = raw[i:i+step]; vals = [int.from_bytes(chunk[j:j+2], "little", signed=True) for j in range(0, len(chunk), 2)]
         rms = (sum(v * v for v in vals) / max(1, len(vals))) ** 0.5 / 32768
         stats.append({"t": round(len(stats) * 0.5, 2), "rms": round(rms, 4)})
-    cache.write_text(json.dumps(stats), encoding="utf-8")
+    if stats:
+        try: cache.write_text(json.dumps(stats), encoding="utf-8")
+        except Exception: pass
     return stats
 
 def sidecar_text(path, start, end):
@@ -1297,9 +1389,12 @@ def _asr_recognizer():
         import sherpa_onnx
         model = BASE / "asr" / "model.int8.onnx"; tokens = BASE / "asr" / "tokens.txt"
         if not model.exists(): return None
+        if not tokens.exists():
+            print("WARNING 语音模型文件不完整（缺tokens.txt），转写不可用", flush=True); return None
         _ASR_REC = sherpa_onnx.OfflineRecognizer.from_sense_voice(model=str(model), tokens=str(tokens), num_threads=min(8, os.cpu_count() or 2), use_itn=True, language="zh")
         return _ASR_REC
-    except Exception:
+    except Exception as e:
+        print(f"WARNING 语音模型加载失败，转写不可用：{e}", flush=True)
         return None
 
 def asr_sentences(path, info):
@@ -1423,7 +1518,8 @@ def asr_sentences(path, info):
         cache_file.write_text(json.dumps({"sents": out, "toks": {str(round(a, 3)): _SENT_TOKS.get((str(path), round(a, 3)), []) for a, b, t in out}}, ensure_ascii=False), encoding="utf-8")
         for a, b, t in out: _SEG_TEXT[(str(path), round(a, 3))] = t
         return out
-    except Exception:
+    except Exception as e:
+        print(f"WARNING 转写失败（{Path(path).name}）：{e}", flush=True)
         return []
 
 def _sentence_split(path, a, b, t):
@@ -1598,7 +1694,7 @@ def sentence_segments(path, info, opts, limit=24):
 
 def _silence_dips(path):
     try:
-        r = subprocess.run([_ffmpeg_bin(), "-i", str(path), "-af", "silencedetect=noise=-30dB:d=0.15", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path), "-af", "silencedetect=noise=-30dB:d=0.15", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         dips = []; start = None
         for line in r.stderr.splitlines():
             if "silence_start" in line: start = float(line.rsplit(":", 1)[-1])
@@ -1638,7 +1734,7 @@ def shot_segments(path, info, limit=60):
 def _seg_fingerprint(path, st, en):
     try:
         mid = (st + en) / 2
-        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-ss", str(mid), "-i", str(path), "-frames:v", "1", "-vf", "scale=16:16,format=gray", "-f", "rawvideo", "-"], capture_output=True, creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "error", "-ss", str(mid), "-i", str(path), "-frames:v", "1", "-vf", "scale=16:16,format=gray", "-f", "rawvideo", "-"], capture_output=True, stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         return r.stdout[:256]
     except Exception: return b""
 
@@ -1649,7 +1745,7 @@ def _fp_same(a, b):
 
 def _audio_contour(path, st, en):
     try:
-        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-ss", str(st), "-t", str(max(0.1, en - st)), "-i", str(path), "-vn", "-ar", "8000", "-ac", "1", "-f", "s16le", "-"], capture_output=True, creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "error", "-ss", str(st), "-t", str(max(0.1, en - st)), "-i", str(path), "-vn", "-ar", "8000", "-ac", "1", "-f", "s16le", "-"], capture_output=True, stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         raw = r.stdout
         if len(raw) < 800: return []
         import struct as _st
@@ -1724,7 +1820,7 @@ def silence_intervals(path):
         if _ck in _SIL_CACHE: return _SIL_CACHE[_ck]
     except Exception: _ck = None
     try:
-        r = subprocess.run([_ffmpeg_bin(), "-i", str(path), "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path), "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         txt = r.stderr; ivs = []; start = None
         for line in txt.splitlines():
             if "silence_start" in line: start = float(line.rsplit(":", 1)[-1])
@@ -1747,7 +1843,7 @@ def scene_cuts(path):
         if ck in _CUTS_CACHE: return _CUTS_CACHE[ck]
     except Exception: ck = None
     try:
-        r = subprocess.run([_ffmpeg_bin(), "-i", str(path), "-vf", "select='gt(scene,0.4)',showinfo", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path), "-vf", "select='gt(scene,0.4)',showinfo", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         cuts = []
         for line in r.stderr.splitlines():
             if "pts_time:" in line:
@@ -1761,7 +1857,7 @@ def beat_interval(path):
     # 简易节拍估计：解码音频算能量峰间隔中位数（免费本地实现，思路同 librosa beat tracking）
     try:
         import array as _arr
-        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True, creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True, stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         a = _arr.array("h"); a.frombytes(r.stdout[:8000*2*120])
         if len(a) < 8000: return 0.0
         win = 400; energy = []
@@ -1782,6 +1878,7 @@ def _dir_videos(d):
     return [str(x) for x in sorted(pp.rglob("*")) if x.suffix.lower() in VIDEO_EXTS]
 
 def batch_mix(items, opts):
+    _set_out(opts)  # 简易混剪入口直调batch_mix不走do_export，旧版保存目录不生效
     if opts.get("duration_mode") == "smart" and opts.get("mix_enabled") is not False:
         try:
             import core2
@@ -2397,7 +2494,7 @@ def batch_mix(items, opts):
                 seq4 = []
                 for (path, st, en) in seq:
                     _ct = ""
-                    if smart and opts.get("auto_subtitle"): _ct = (seg_text(path, st, en) or cue_text_for(path, st, en))[:30]
+                    if smart and opts.get("auto_subtitle"): _ct = seg_text(path, st, en) or cue_text_for(path, st, en)
                     elif not smart: _ct = opts.get("subtitle", "") or ""
                     seq4.append((path, st, en, _ct))
                 if smart: seq4 = [s for s in seq4 if stage_of(seg_text(s[0], s[1], s[2])) != 3] + [s for s in seq4 if stage_of(seg_text(s[0], s[1], s[2])) == 3]
@@ -2457,7 +2554,8 @@ def batch_mix(items, opts):
                             _d = float(probe(final).get("duration") or 0)
                             if _d >= _tgt: break
                 files = [final]; job["_seq4"] = seq4
-            except Exception:
+            except Exception as _e:
+                print(f"WARNING 单片合成失败，回落逐段合成：{_e}", flush=True)
                 single_ok = False; files = []
         if not single_ok:
             for k, (path, st, en) in enumerate(seq):
@@ -2465,7 +2563,7 @@ def batch_mix(items, opts):
                 so = dict(opts); so["flip_index"] = k
                 if smart and opts.get("auto_subtitle"):
                     _ct = seg_text(path, st, en) or cue_text_for(path, st, en)
-                    if _ct: so["subtitle"] = _ct[:30]
+                    if _ct: so["subtitle"] = _ct
                 out = TMP / f"mix_{stamp}_{n}_{k}.mp4"; export_segment(path, st, en, so, out); files.append(out)
             concat_files(files, final, co)
         try:
@@ -2478,7 +2576,8 @@ def batch_mix(items, opts):
                 _fgf = f"[0:a]volume={_fgv}" + (f",afade=t=in:st=0:d=1,afade=t=out:st={max(0,_fd-1):.2f}:d=1" if opts.get("fg_fade") else "") + "[fg]"
                 _bgf = f"[1:a]volume={vol}" + (f",afade=t=in:st=0:d=1,afade=t=out:st={max(0,_fd-1):.2f}:d=1" if opts.get("bg_fade") else "") + "[bg]"
                 run(["ffmpeg", "-y", "-i", str(final), "-stream_loop", "-1", "-i", mp, "-filter_complex", f"{_fgf};{_bgf};[fg][bg]amix=inputs=2:duration=first[a]", "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-shortest", str(tmpf)]); tmpf.replace(final)
-        except Exception: pass
+        except Exception as _e:
+            print(f"WARNING 替换音频/背景音乐失败，成片保留原声：{_e}", flush=True)
         if hi > 0 and not single_ok:
             try:
                 _d = float(probe(final).get("duration") or 0)
@@ -2571,7 +2670,7 @@ def batch_mix(items, opts):
                 if not _seq4:
                     _seq4 = []
                     for (path, st, en) in _j["seq"]:
-                        _ct = (seg_text(path, st, en) or cue_text_for(path, st, en))[:30] if opts.get("auto_subtitle") else ""
+                        _ct = seg_text(path, st, en) or cue_text_for(path, st, en) if opts.get("auto_subtitle") else ""
                         _seq4.append((path, st, en, _ct))
                     _seq4 = [s for s in _seq4 if stage_of(seg_text(s[0], s[1], s[2])) != 3] + [s for s in _seq4 if stage_of(seg_text(s[0], s[1], s[2])) == 3]
                 for _k in range(len(_seq4) - 1, 0, -1):
@@ -2612,8 +2711,17 @@ def op_long_image(image, opts):
     run(["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-t", str(dur), "-vf", vf, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
 
 def op_scene_split(path, opts):
-    info = probe(path); outtxt = run(["ffprobe", "-v", "error", "-show_entries", "frame=pts_time", "-of", "csv=p=0", "-f", "lavfi", f"movie='{path}',select='gt(scene,{float(opts.get('scene_threshold') or 0.35)})'"])
-    cuts = [0.0] + [float(x) for x in outtxt.split() if x.replace('.', '', 1).isdigit()] + [info["duration"]]
+    # 不用ffprobe lavfi movie='路径'：Windows盘符/单引号会让filter解析失败
+    info = probe(path)
+    try: thr = float(opts.get("scene_threshold") or 0.35)
+    except Exception: thr = 0.35
+    thr = max(0.05, min(0.95, thr))
+    r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "info", "-i", str(path),
+                        "-vf", f"select='gt(scene,{thr})',showinfo", "-f", "null", "-"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True, encoding="utf-8", errors="replace", timeout=900,
+                       creationflags=_NW, startupinfo=_SI)
+    cuts = [0.0] + [float(x) for x in re.findall(r"pts_time:([0-9.]+)", r.stderr or "")] + [info["duration"]]
     cuts = sorted(set(round(x, 3) for x in cuts if 0 <= x <= info["duration"]))
     files = []
     for i in range(len(cuts)-1):
@@ -2622,13 +2730,13 @@ def op_scene_split(path, opts):
     return files or [str(export_segment(path, 0, info["duration"], opts, OUT / f"{int(time.time())}_scene_01.mp4"))]
 
 def op_fixed_slice(path, opts):
-    info = probe(path); step = float(opts.get("seconds") or 15); files = []; t = 0; i = 1
+    info = probe(path); step = max(0.3, float(opts.get("seconds") or 15)); files = []; t = 0; i = 1
     while t < info["duration"]:
         out = OUT / f"{int(time.time())}_slice_{i:02d}.mp4"; export_segment(path, t, min(info["duration"], t+step), opts, out); files.append(str(out)); t += step; i += 1
     return files
 
 def op_silence_split(path, opts):
-    p = subprocess.run([_ffmpeg_bin(), "-i", str(path), "-af", f"silencedetect=noise={opts.get('noise') or '-35dB'}:d={opts.get('silence_seconds') or 0.6}", "-f", "null", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_NW, startupinfo=_SI)
+    p = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path), "-af", f"silencedetect=noise={opts.get('noise') or '-35dB'}:d={opts.get('silence_seconds') or 0.6}", "-f", "null", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
     starts = [float(x) for x in re.findall(r"silence_start: ([0-9.]+)", p.stderr)]; ends = [float(x) for x in re.findall(r"silence_end: ([0-9.]+)", p.stderr)]
     info = probe(path); cuts = [0.0]
     for s, e in zip(starts, ends): cuts.append(round((s+e)/2, 3))
@@ -2665,11 +2773,16 @@ def parse_subtitles(path):
     return cues
 
 def _fmt_ts(sec, comma=True):
-    ms = int(round(sec * 1000)); h, ms = divmod(ms, 3600000); m, ms = divmod(ms, 60000); s, ms = divmod(ms, 1000)
+    ms = int(round(max(0.0, float(sec or 0)) * 1000)); h, ms = divmod(ms, 3600000); m, ms = divmod(ms, 60000); s, ms = divmod(ms, 1000)
     return f"{h:02d}:{m:02d}:{s:02d}{',' if comma else '.'}{ms:03d}"
 
-def op_subtitle_convert(opts):
-    src = opts.get("srt_path") or ""
+def op_subtitle_convert(srt_or_opts, opts=None):
+    # 兼容两种调用：do_op传(opts)，旧分发传(srt_path, opts)。此前同名函数定义两次，
+    # 后者覆盖前者，do_op的单参调用直接TypeError，字幕互转功能整体不可用。
+    if opts is None:
+        opts = srt_or_opts or {}; src = opts.get("srt_path") or opts.get("image_path") or ""
+    else:
+        src = srt_or_opts or opts.get("srt_path") or ""
     if not src or not Path(src).exists(): raise ValueError("请填写存在的字幕路径（SRT/VTT）")
     fmt = (opts.get("format") or "vtt").lower().strip(".")
     if fmt not in ("srt", "vtt", "ass", "txt"): raise ValueError("字幕目标格式只支持 srt/vtt/ass/txt")
@@ -2704,21 +2817,17 @@ def op_audio_normalize(path, opts):
 def op_text_video(opts):
     dur = float(opts.get("seconds") or 5); out = OUT / f"{int(time.time())}_text_video.mp4"; w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280)); text = opts.get("subtitle") or "文字视频"
     tf = TMP / f"text_{int(time.time()*1000)}.txt"; tf.write_text(text, encoding="utf-8")
-    vf = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize=54:fontcolor=white:borderw=3:x='w-mod(t*120\\,w+text_w)':y=(h-text_h)/2"
+    vf = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize=54:fontcolor=white:borderw=3:x='w-mod(t*120\\,w+text_w)':y=(h-text_h)/2"
     run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r=30:d={dur}", "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out)]); return [str(out)]
 
 def parse_srt(path):
-    text = Path(path).read_text(encoding="utf-8", errors="ignore"); out = []
-    for block in re.split(r"\n\s*\n", text.strip()):
-        m = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", block)
-        if not m: continue
-        g = [int(x) for x in m.groups()]; start = g[0]*3600+g[1]*60+g[2]+g[3]/1000; end = g[4]*3600+g[5]*60+g[6]+g[7]/1000
-        lines = [x for x in block.splitlines() if x.strip() and not x.strip().isdigit() and "-->" not in x]
-        out.append((start, end, " ".join(lines)))
-    return out
+    """SRT/VTT统一解析（旧实现只认HH:MM:SS，VTT的MM:SS.mmm整文件解析为空）。"""
+    if not path or not Path(path).exists(): return []
+    try: return parse_subtitles(path)
+    except Exception: return []
 
 def fmt_srt_time(t):
-    h = int(t//3600); m = int((t%3600)//60); sec = t%60; return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
+    return _fmt_ts(max(0.0, float(t or 0)))
 
 def op_chroma_overlay(bg, green, opts):
     out = OUT / f"{int(time.time())}_chroma.mp4"; sim = float(opts.get("similarity") or 0.13); blend = float(opts.get("blend") or 0.02); x = int(float(opts.get("x") or 0)); y = int(float(opts.get("y") or 0))
@@ -2740,8 +2849,9 @@ def split_ranges(duration, opts):
         n = max(1, int(float(opts.get("parts") or 4))); step = duration/n; return [(i*step, min(duration, (i+1)*step)) for i in range(n)]
     if mode == "random":
         out=[]; t=0
+        _lo = max(0.2, float(opts.get("dur_min") or 1.5)); _hi = max(_lo, float(opts.get("dur_max") or 2))
         while t < duration:
-            seg = rng.uniform(float(opts.get("dur_min") or 1.5), float(opts.get("dur_max") or 2)); out.append((t, min(duration, t+seg))); t += seg
+            seg = rng.uniform(_lo, _hi); out.append((t, min(duration, t+seg))); t += seg
         return out
     if mode == "head_percent":
         return [(0, duration*float(opts.get("percent") or 20)/100)]
@@ -2749,7 +2859,7 @@ def split_ranges(duration, opts):
         sec=float(opts.get("seconds") or 5); return [(max(0,duration-sec), duration)]
     if mode == "start":
         st=float(opts.get("start") or 0); sec=float(opts.get("seconds") or 5); return [(st, min(duration, st+sec))]
-    step=float(opts.get("seconds") or 15); return [(t, min(duration,t+step)) for t in [i*step for i in range(int(duration//step)+1)] if t<duration]
+    step=max(0.3, float(opts.get("seconds") or 15)); return [(t, min(duration,t+step)) for t in [i*step for i in range(int(duration//step)+1)] if t<duration]
 
 def op_split_modes(path, opts, audio=False):
     info=probe(path); files=[]
@@ -2783,18 +2893,12 @@ def op_image_crop_ratio(image, opts):
     run(["ffmpeg","-y","-i",str(image),"-vf",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",str(out)]); return [str(out)]
 
 def op_image_text(image, opts):
-    out=OUT/f"{int(time.time())}_image_text.png"; run(["ffmpeg","-y","-i",str(image),"-vf",subtitle_filter(opts.get("subtitle") or "文字"),str(out)]); return [str(out)]
-
-def op_subtitle_convert(srt, opts):
-    cues=parse_srt(srt); fmt=(opts.get("format") or "vtt").lower().strip("."); out=OUT/f"{int(time.time())}_subtitle.{fmt}"
-    if fmt=="txt": out.write_text("\n".join(c[2] for c in cues),encoding="utf-8")
-    elif fmt=="vtt": out.write_text("WEBVTT\n\n"+"\n\n".join(f"{fmt_srt_time(a).replace(',', '.')} --> {fmt_srt_time(b).replace(',', '.')}\n{t}" for a,b,t in cues),encoding="utf-8")
-    elif fmt=="ass": out.write_text("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"+"\n".join(f"Dialogue: 0,{fmt_srt_time(a).replace(',', '.')},{fmt_srt_time(b).replace(',', '.')},Default,,0,0,0,,{t}" for a,b,t in cues),encoding="utf-8")
-    else: out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(a)} --> {fmt_srt_time(b)}\n{t}" for i,(a,b,t) in enumerate(cues,1)),encoding="utf-8")
-    return [str(out)]
+    out=OUT/f"{int(time.time())}_image_text.png"; run(["ffmpeg","-y","-i",str(image),"-vf",subtitle_filter(opts.get("subtitle") or "文字", opts).lstrip(","),str(out)]); return [str(out)]
 
 def op_live_slice(path, opts):
-    srt=opts.get("srt_path") or str(Path(path).with_suffix(".srt")); cues=parse_srt(srt); gap=float(opts.get("gap_ms") or 500)/1000; minsec=float(opts.get("min_seconds") or 10); groups=[]
+    srt=opts.get("srt_path") or str(Path(path).with_suffix(".srt")); cues=parse_srt(srt)
+    if not cues: raise ValueError("没找到可用字幕：请填写SRT/VTT路径，或把同名字幕放在视频旁边")
+    gap=float(opts.get("gap_ms") or 500)/1000; minsec=float(opts.get("min_seconds") or 10); groups=[]
     for a,b,t in cues:
         if groups and (a-groups[-1][1]<=gap or b-a<minsec): groups[-1]=(groups[-1][0],b,groups[-1][2]+" "+t)
         else: groups.append((a,b,t))
@@ -2828,7 +2932,9 @@ def op_add_audio(path, audio, opts):
     out=OUT/f"{int(time.time())}_add_audio.mp4"; run(["ffmpeg","-y","-i",str(path),"-i",str(audio),"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-shortest",str(out)]); return [str(out)]
 
 def op_subtitle_shift(srt, opts):
-    shift=float(opts.get("seconds") or 0); cues=parse_srt(srt); out=OUT/f"{int(time.time())}_shifted.srt"
+    shift=float(opts.get("seconds") or 0); cues=parse_srt(srt or opts.get("srt_path") or "")
+    if not cues: raise ValueError("请填写存在的字幕文件（SRT/VTT）")
+    out=OUT/f"{int(time.time())}_shifted.srt"
     out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(max(0,a+shift))} --> {fmt_srt_time(max(0,b+shift))}\n{t}" for i,(a,b,t) in enumerate(cues,1)),encoding="utf-8"); return [str(out)]
 
 def op_inventory(items, opts):
@@ -2837,14 +2943,29 @@ def op_inventory(items, opts):
         info=probe(it["path"]); out=TMP/f"inv_{int(time.time())}_{i}.mp4"; export_segment(it["path"],0,info["duration"],opts,out)
         tf=TMP/f"inv_t_{int(time.time()*1000)}.txt"; tf.write_text(f"{i+1}. {Path(it['path']).stem}",encoding="utf-8")
         titled=TMP/f"inv_{int(time.time())}_{i}_t.mp4"
-        run(["ffmpeg","-y","-i",str(out),"-vf",f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize=42:fontcolor=white:borderw=3:x=24:y=24","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(titled)]); files.append(titled)
+        run(["ffmpeg","-y","-i",str(out),"-vf",f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize=42:fontcolor=white:borderw=3:x=24:y=24","-c:v","libx264","-crf","23","-preset","medium","-c:a","aac",str(titled)]); files.append(titled)
     final=OUT/f"{int(time.time())}_inventory.mp4"; concat_files(files,final,opts); return [str(final)]
 
 def op_subtitle_extract(path, opts):
-    wav=TMP/f"asr_{int(time.time())}.wav"; run(["ffmpeg","-y","-i",str(path),"-vn","-ac","1","-ar","16000",str(wav)])
-    out=OUT/f"{int(time.time())}_subtitle.srt"; script=TMP/f"asr_{int(time.time())}.py"
-    script.write_text("from faster_whisper import WhisperModel\nimport sys\nm=WhisperModel('tiny', device='cpu', compute_type='int8')\nsegs,_=m.transcribe(sys.argv[1], language='zh')\n\ndef f(t):\n h=int(t//3600); m=int((t%3600)//60); s=t%60; return f'{h:02d}:{m:02d}:{s:06.3f}'.replace('.',',')\nwith open(sys.argv[2],'w',encoding='utf-8') as o:\n for i,s in enumerate(segs,1): o.write(f'{i}\\n{f(s.start)} --> {f(s.end)}\\n{s.text.strip()}\\n\\n')\n",encoding="utf-8")
-    py="/home/hatch/workspace/tools/whisper-venv/bin/python"; run([py,"-u",str(script),str(wav),str(out)]); return [str(out)]
+    """字幕提取：优先本地faster-whisper（环境变量WHISPER_PYTHON或软件目录whisper-venv），
+    没有就用随软件的SenseVoice转写。旧版硬编码开发机路径，用户电脑上必失败。"""
+    out = OUT / f"{int(time.time())}_subtitle.srt"
+    cands = [os.environ.get("WHISPER_PYTHON") or "",
+             str(BASE / "whisper-venv" / "Scripts" / "python.exe"),
+             str(BASE / "whisper-venv" / "bin" / "python")]
+    py = next((c for c in cands if c and Path(c).exists()), "")
+    if py:
+        wav = TMP / _uniq("asr", ".wav"); script = TMP / _uniq("asr", ".py")
+        run(["ffmpeg", "-y", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", str(wav)])
+        script.write_text("from faster_whisper import WhisperModel\nimport sys\nm=WhisperModel('tiny', device='cpu', compute_type='int8')\nsegs,_=m.transcribe(sys.argv[1], language='zh')\n\ndef f(t):\n h=int(t//3600); m=int((t%3600)//60); s=t%60; return f'{h:02d}:{m:02d}:{s:06.3f}'.replace('.',',')\nwith open(sys.argv[2],'w',encoding='utf-8') as o:\n i=0\n for s in segs:\n  t=s.text.strip()\n  if not t or s.end<=s.start: continue\n  i+=1; o.write(f'{i}\\n{f(s.start)} --> {f(s.end)}\\n{t}\\n\\n')\n", encoding="utf-8")
+        run([py, "-u", str(script), str(wav), str(out)])
+        return [str(out)]
+    cues = get_transcript(path, opts)
+    if not cues:
+        raise ValueError("字幕提取失败：本地Whisper未安装，内置语音模型也未就绪或素材无人声")
+    out.write_text("\n\n".join(f"{i}\n{fmt_srt_time(a)} --> {fmt_srt_time(max(b, a + 0.1))}\n{t}"
+                                 for i, (a, b, t) in enumerate(cues, 1)) + "\n", encoding="utf-8")
+    return [str(out)]
 
 
 def _seg(path,a,b,opts,name):
@@ -2919,7 +3040,7 @@ def op_multi_process(path,opts):
     wm=(opts.get("watermark") or "").strip()
     if wm:
         wf=TMP/f"wm_{int(time.time()*1000)}.txt"; wf.write_text(wm,encoding="utf-8")
-        parts.append(f"drawtext=fontfile='{_esc(FONT)}':textfile='{wf}':fontsize=30:fontcolor=white@0.7:borderw=2:x=w-text_w-20:y=20")
+        parts.append(f"drawtext={_font_arg()}textfile='{_esc(str(wf))}':expansion=none:fontsize=30:fontcolor=white@0.7:borderw=2:x=w-text_w-20:y=20")
     fps=int(float(opts.get("fps") or 30)); parts.append(f"fps={fps}"); parts.append("format=yuv420p")
     vf=",".join(parts); af=f"atempo={speed}" if 0.5<=speed<=2 else "anull"
     codec="libx265" if (opts.get("codec") or "h264")=="h265" else "libx264"
@@ -2980,7 +3101,10 @@ def op_single_mix(path,opts):
     out=OUT/f"{int(time.time())}_single_mix.mp4"; concat_files(files,out,opts); return [str(out)]
 
 def op_bilingual(opts):
-    a=parse_srt(opts.get("srt_path") or ""); b=parse_srt(opts.get("image_path") or ""); out=OUT/f"{int(time.time())}_bilingual.srt"
+    a=parse_srt(opts.get("srt_path") or ""); b=parse_srt(opts.get("image_path") or "")
+    if not a: raise ValueError("请填写存在的第一份字幕文件（SRT/VTT）")
+    if not b: raise ValueError("请填写存在的第二份字幕文件（SRT/VTT）")
+    out=OUT/f"{int(time.time())}_bilingual.srt"
     lines=[]
     for i,(st,en,t) in enumerate(a,1):
         t2=b[i-1][2] if i-1<len(b) else ""; lines.append(f"{i}\n{fmt_srt_time(st)} --> {fmt_srt_time(en)}\n{t}\n{t2}")
@@ -2993,10 +3117,18 @@ def op_draft_manifest(items,opts):
 
 def _set_out(opts):
     global OUT
-    od = (opts or {}).get("output_dir") or ""
-    if od:
-        d = Path(od)
-        if d.is_dir(): OUT = d
+    od = str((opts or {}).get("output_dir") or "").strip()
+    if not od:
+        OUT = BASE / "outputs"  # 不沿用上一次请求的目录（旧版会把成品写进上次的文件夹）
+        OUT.mkdir(parents=True, exist_ok=True); return
+    d = Path(od).expanduser()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise ValueError(f"保存目录打不开：{od}，请重新选择保存文件夹")
+    if not d.is_dir():
+        raise ValueError(f"保存目录打不开：{od}，请重新选择保存文件夹")
+    OUT = d
 
 
 def _sub_segment(sub, start, length, opts, name):
@@ -3080,11 +3212,11 @@ def op_subtitle_mix(items, opts):
                 styled = TMP / f"cue_{int(time.time()*1000)}.mp4"
                 fs = int(float(opts.get("sub_size") or 36)); col = opts.get("sub_color") or "white"
                 eff = opts.get("sub_effect") or "none"
-                if eff == "fade": dt = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40:alpha='if(lt(t,0.3),t/0.3,if(gt(t,{seg_dur}-0.3),({seg_dur}-t)/0.3,1))'"
-                elif eff == "pop": dt = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize='{fs}*min(1,0.5+t)':fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
-                elif eff == "shrink": dt = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize='{fs}*max(0.7,1.3-t*0.3)':fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
-                elif eff == "karaoke": dt = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40,drawbox=x=(w-text_w)/2:y=h-text_h-44:w='text_w*t/{seg_dur}':h=4:color=yellow@0.8:t=fill"
-                else: dt = f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
+                if eff == "fade": dt = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40:alpha='if(lt(t,0.3),t/0.3,if(gt(t,{seg_dur}-0.3),({seg_dur}-t)/0.3,1))'"
+                elif eff == "pop": dt = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize='{fs}*min(1,0.5+t)':fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
+                elif eff == "shrink": dt = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize='{fs}*max(0.7,1.3-t*0.3)':fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
+                elif eff == "karaoke": dt = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40,drawbox=x=(w-text_w)/2:y=h-text_h-44:w='text_w*t/{seg_dur}':h=4:color=yellow@0.8:t=fill"
+                else: dt = f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize={fs}:fontcolor={col}:borderw=3:x=(w-text_w)/2:y=h-text_h-40"
                 run(["ffmpeg", "-y", "-i", str(seg), "-vf", dt, "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", str(styled)])
                 seg = styled
             files.append(seg)
@@ -3218,8 +3350,8 @@ def _audio_levels(path, win=0.5):
     """每 win 秒一个 RMS 音量值（0~1 归一），供高光选段。"""
     try:
         import array as _arr
-        r = subprocess.run([_ffmpeg_bin(), "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
-                           capture_output=True, creationflags=_NW, startupinfo=_SI)
+        r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
         a = _arr.array("h"); a.frombytes(r.stdout[:len(r.stdout) // 2 * 2])
         step = max(1, int(8000 * win)); levels = []
         for i in range(0, len(a), step):
@@ -3760,7 +3892,7 @@ def op_timeline_render(items, opts):
         for i, t in enumerate(tl["texts"]):
             tf = TMP / f"tl_text_{int(time.time()*1000)}_{i}.txt"; tf.write_text(t["text"], encoding="utf-8")
             y = "80" if t["pos"] == "top" else "(h-text_h)/2" if t["pos"] == "center" else "h-170"
-            filters.append(f"drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={t['size']}:"
+            filters.append(f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize={t['size']}:"
                            f"fontcolor=white:borderw=3:bordercolor=black:x=(w-text_w)/2:y={y}:"
                            f"enable='between(t,{t['start']:.2f},{t['end']:.2f})'")
         out2 = OUT / f"{int(time.time())}_timeline_text.mp4"
@@ -4004,10 +4136,10 @@ def op_lower_third(path, opts):
     vf = ratio_filter(opts.get("ratio", "9:16"))
     vf += f",drawbox=x=36:y=h-220:w={min(w-72, 520)}:h=118:color=black@0.55:t=fill"
     vf += f",drawbox=x=36:y=h-220:w=8:h=118:color=0xff5c8a:t=fill"
-    vf += f",drawtext=fontfile='{_esc(FONT)}':textfile='{nf}':fontsize=44:fontcolor=white:x=64:y=h-204"
+    vf += f",drawtext={_font_arg()}textfile='{_esc(str(nf))}':expansion=none:fontsize=44:fontcolor=white:x=64:y=h-204"
     if sub.strip():
         sf = TMP / f"lt_sub_{int(time.time()*1000)}.txt"; sf.write_text(sub.strip(), encoding="utf-8")
-        vf += f",drawtext=fontfile='{_esc(FONT)}':textfile='{sf}':fontsize=30:fontcolor=0xffd9e6:x=64:y=h-146"
+        vf += f",drawtext={_font_arg()}textfile='{_esc(str(sf))}':expansion=none:fontsize=30:fontcolor=0xffd9e6:x=64:y=h-146"
     out = OUT / f"{int(time.time())}_lower_third.mp4"
     run(["ffmpeg", "-y", "-i", str(path), "-vf", vf, "-c:v", "libx264", "-crf", "23",
          "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(out)])
@@ -4598,9 +4730,9 @@ def op_media_info(items, opts):
         p = it["path"]; info = probe(p)
         vol = ""
         try:
-            r = subprocess.run([_ffmpeg_bin(), "-i", str(p), "-af", "volumedetect", "-f", "null", "-"],
+            r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(p), "-af", "volumedetect", "-f", "null", "-"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               creationflags=_NW, startupinfo=_SI)
+                               stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
             m = re.search(r"mean_volume:\s*([-\d.]+) dB", r.stderr or "")
             if m: vol = m.group(1) + "dB"
         except Exception: pass
@@ -4664,7 +4796,7 @@ def op_cover_make(path, opts):
     size = 92 if style == "大字标题" else 64
     y = "(h-text_h)/2" if style != "底部标题" else "h-260"
     vf = (ratio_filter(opts.get("ratio", "9:16")) +
-          f",drawtext=fontfile='{_esc(FONT)}':textfile='{tf}':fontsize={size}:fontcolor=white:"
+          f",drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize={size}:fontcolor=white:"
           f"borderw=6:bordercolor=black:x=(w-text_w)/2:y={y}")
     out = OUT / f"{int(time.time())}_cover.jpg"
     run(["ffmpeg", "-y", "-ss", f"{min(1.0, end/2):.2f}", "-i", str(path), "-frames:v", "1",

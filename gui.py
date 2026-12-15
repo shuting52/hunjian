@@ -14,7 +14,7 @@ def _crash_log(exc_type, exc, tb):
     except Exception:
         pass
 sys.excepthook = _crash_log
-import time, threading, zipfile, subprocess, shutil, hashlib, math, random
+import time, threading, zipfile, subprocess, shutil, hashlib, math, random, tempfile
 import urllib.request, urllib.error
 from pathlib import Path
 import json
@@ -27,6 +27,15 @@ import app as core
 import license_core
 import update_check
 from version import APP_VERSION
+
+def _log_swallowed(where, exc):
+    """有意兜底但不能无声吞掉的异常：写 crash.log 留痕，界面照常走兜底分支。"""
+    try:
+        with open(BASE_DIR / "crash.log", "a", encoding="utf-8") as _f:
+            _f.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} [{where}] ====\n"
+                     f"{type(exc).__name__}: {exc}\n")
+    except Exception:
+        pass  # 日志本身写不了（目录只读等）不能反过来把软件带崩
 from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRect, QPointF, QRectF, QObject
 from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen,
     QShortcut, QKeySequence, QPalette, QLinearGradient, QRadialGradient, QFont, QBrush)
@@ -422,7 +431,7 @@ def apply_dark_titlebar(widget):
         set_attr(36, 0x00C4E9FF)  # DWMWA_TEXT_COLOR（Win11）
         set_attr(34, 0x00140E5C)  # DWMWA_BORDER_COLOR（Win11）
     except Exception:
-        pass
+        pass  # 纯装饰：老系统不支持就用默认标题栏，不影响功能
 
 class _TitleBarFilter(QObject):
     """主窗口/弹窗/消息框/文件框一显示就套深酒红标题栏，全软件一致。"""
@@ -431,7 +440,7 @@ class _TitleBarFilter(QObject):
             if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
                 apply_dark_titlebar(obj)
         except Exception:
-            pass
+            pass  # 纯装饰，绝不能拦事件分发
         return False
 
 def mask_key(key):
@@ -448,8 +457,8 @@ def masked_saved_key():
     try:
         f = lic_file()
         return mask_key(f.read_text(encoding="utf-8")) if f.exists() else ""
-    except Exception:
-        return ""
+    except (OSError, UnicodeDecodeError):
+        return ""  # 卡密文件读不了按未保存显示，登录流程会再明确报错
 
 def license_error_advice(err):
     """卡密错误分类 -> (弹窗标题, 正文)：写清原因+怎么办。"""
@@ -474,7 +483,7 @@ def app_icon():
         if ICON_PATH.exists():
             return QIcon(str(ICON_PATH))
     except Exception:
-        pass
+        pass  # 图标坏了用空图标，不挡启动
     return QIcon()
 
 def round_pixmap(size=56):
@@ -492,7 +501,7 @@ def round_pixmap(size=56):
         painter.end()
         return out
     except Exception:
-        return QPixmap()
+        return QPixmap()  # 头像画不出来就空着，调用方已判 isNull
 
 
 
@@ -692,7 +701,7 @@ class SimpleMixDialog(GlassDialog):
         ed.setText(d)
         if tot is not None:
             try: tot.setText(f"总数：{len(core._dir_videos(d))}")
-            except Exception: pass
+            except Exception as e: tot.setText(f"总数：读取失败（{e}）")
     def _open(self, path):
         if path: QDesktopServices.openUrl(QUrl.fromLocalFile(path))
     def _same_res(self):
@@ -907,11 +916,21 @@ class ModuleDialog(GlassDialog):
 
 class UpdateWorker(QThread):
     result = Signal(object)  # evaluate 结果 dict，或 None（网络失败/清单坏）
+    def __init__(self):
+        super().__init__()
+        self.error = ""  # 失败原因（逐源），手动检查时明确提示，不只说「失败」
     def run(self):
+        errors = []
         try:
-            self.result.emit(update_check.check())
-        except Exception:
+            result = update_check.check(errors=errors)
+        except Exception as e:
+            _log_swallowed("check_update", e)
+            self.error = f"{type(e).__name__}: {e}"
             self.result.emit(None)
+            return
+        if result is None:
+            self.error = "；".join(errors) or "更新清单拉取失败（原因未知）"
+        self.result.emit(result)
 
 
 # ---------------- 软件内更新下载（不跳网页） ----------------
@@ -962,7 +981,7 @@ def _probe_source(url, timeout=5, probe_bytes=65536):
                     break
                 got += len(buf)
     except Exception:
-        return None
+        return None  # 测速失败只影响排序，该源仍排最后兜底尝试
     dt = max(time.time() - t0, 0.001)
     return got / dt if got else None
 
@@ -981,20 +1000,35 @@ def rank_sources(urls, probe_timeout=5):
 class _SlowSource(Exception):
     pass
 
+class _BadSource(Exception):
+    """该源文件与清单对不上（大小不一致）：重试同一源没用，立刻切下一个源。"""
+    pass
+
 def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
                     max_retries=12, source_cb=None, slow_bps=0.3 * 1024 * 1024,
-                    slow_seconds=20, probe=True):
+                    slow_seconds=20, probe=True, expected_size=0):
     """多源流式下载到 dest：测速选最快源，断点续传，慢/断自动切源。
     url 可为单个地址或地址列表（update.json 的 download_urls）。
     progress_cb(done, total, speed)；source_cb(label, switched) 报当前源/切换。
-    取消抛 InterruptedError（保留 .part）；全部源耗尽抛 IOError。"""
+    expected_size>0 时以清单大小为准校验各源，进度条从一开始就有总数。
+    取消/失败抛异常且保留 .part 供续传；全部源耗尽抛 IOError（带各源原因）。"""
     urls = expand_download_urls(url)
     if not urls:
         raise IOError("没有可用的下载地址")
     dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     done = tmp.stat().st_size if tmp.exists() else 0
-    total = 0; last_err = None
+    total = int(expected_size or 0); last_err = None
+    if total and done > total:
+        # .part 比完整包还大必是坏数据（串包/旧版本残留），留着续传永远对不上
+        tmp.unlink(missing_ok=True); done = 0
+    if total and done == total:
+        # 上次下满但没落盘成 dest（或校验失败保留的完整 .part）：先落盘，
+        # 好坏由调用方的大小/MZ/sha256 校验判定，坏了会清掉重下，不在这里猜。
+        tmp.replace(dest)
+        if progress_cb:
+            progress_cb(done, total, 0)
+        return dest
     ordered = rank_sources(urls) if probe else list(urls)
     per_source_retries = max(1, max_retries // max(len(ordered), 1)) if len(ordered) > 1 else max_retries
     for si, src in enumerate(ordered):
@@ -1019,12 +1053,14 @@ def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
                     src_total = 0
                     if "/" in cr:
                         try: src_total = int(cr.rsplit("/", 1)[1])
-                        except Exception: pass
+                        except ValueError: src_total = 0  # 头坏了就靠 Content-Length
                     if not src_total:
-                        cl = int(resp.headers.get("Content-Length") or 0)
+                        try: cl = int(resp.headers.get("Content-Length") or 0)
+                        except ValueError: cl = 0
                         src_total = done + cl if status == 206 else cl
                     if total and src_total and src_total != total:
-                        raise IOError(f"{source_label(src)}文件大小不一致，已跳过该源")
+                        raise _BadSource(
+                            f"{source_label(src)}文件大小不一致（源 {src_total} 字节，清单 {total} 字节），已跳过该源")
                     total = src_total or total
                     mode = "ab" if done > 0 and status == 206 else "wb"
                     if mode == "wb":
@@ -1060,14 +1096,31 @@ def stream_download(url, dest, progress_cb=None, cancel_event=None, chunk=65536,
                     raise IOError(f"连接中断，已下 {done}/{total} 字节，正在续传…")
                 if total and done != total:
                     raise IOError(f"下载大小不一致：{done}/{total} 字节")
+                if progress_cb:
+                    progress_cb(done, total or done, 0)  # 进度条明确走满
                 tmp.replace(dest)
                 return dest
             except InterruptedError:
                 raise
-            except _SlowSource as e:
+            except urllib.error.HTTPError as e:
+                last_err = e; attempt += 1
+                done = tmp.stat().st_size if tmp.exists() else 0
+                if e.code == 416 and done > 0:
+                    # Range 起点越界：.part 已下满或与源文件对不上。
+                    # 已知总数且正好下满就落盘交校验；否则清掉坏 .part 从头来。
+                    if total and done == total:
+                        tmp.replace(dest)
+                        if progress_cb:
+                            progress_cb(done, total, 0)
+                        return dest
+                    tmp.unlink(missing_ok=True); done = 0
+                if attempt > per_source_retries:
+                    break
+                time.sleep(min(2 * attempt, 5))
+            except (_SlowSource, _BadSource) as e:
                 last_err = e
                 done = tmp.stat().st_size if tmp.exists() else 0
-                break  # 直接切下一个源续传
+                break  # 直接切下一个源续传，不在坏源上重试耗时间
             except Exception as e:
                 last_err = e; attempt += 1
                 done = tmp.stat().st_size if tmp.exists() else 0
@@ -1087,7 +1140,7 @@ def normalize_parts(parts):
         url = str(p.get("url", "")).strip()
         try:
             size = int(p.get("size") or 0)
-        except Exception:
+        except (TypeError, ValueError):
             size = 0
         if url and size > 0:
             out.append({"url": url, "size": size})
@@ -1170,33 +1223,84 @@ def download_parts(parts, dest, progress_cb=None, cancel_event=None,
     # 拼接 + sha256 校验：先拼到临时文件，校验通过才落到 dest
     assembling = dest.with_suffix(dest.suffix + ".assembling")
     h = hashlib.sha256(); written = 0
-    with open(assembling, "wb") as out:
-        for i in range(1, len(parts) + 1):
-            part_path = dest.with_suffix(dest.suffix + f".part{i}")
-            with open(part_path, "rb") as f:
-                for buf in iter(lambda: f.read(1024 * 1024), b""):
-                    out.write(buf); h.update(buf); written += len(buf)
+    try:
+        with open(assembling, "wb") as out:
+            for i in range(1, len(parts) + 1):
+                part_path = dest.with_suffix(dest.suffix + f".part{i}")
+                with open(part_path, "rb") as f:
+                    for buf in iter(lambda: f.read(1024 * 1024), b""):
+                        out.write(buf); h.update(buf); written += len(buf)
+    except OSError as e:
+        assembling.unlink(missing_ok=True)  # 分片保留，修好磁盘问题可直接重试拼接
+        raise IOError(f"拼接安装包失败（分片已保留，可重试）：{e}")
     if written != total:
         assembling.unlink(missing_ok=True)
-        raise IOError(f"拼接大小不一致：{written}/{total} 字节，不安装")
+        raise IOError(f"拼接大小不一致：{written}/{total} 字节，不安装（分片已保留）")
     if sha256 and h.hexdigest().lower() != str(sha256).strip().lower():
         assembling.unlink(missing_ok=True)
-        raise IOError("安装包 sha256 校验不对，不安装")
+        # 分片大小都对但内容坏了：原样保留 .partN 只会每次拼出同一个坏包死循环。
+        # 改名 .bad 留档排查，点重试会重新下载分片。
+        for i in range(1, len(parts) + 1):
+            bad = dest.with_suffix(dest.suffix + f".part{i}.bad")
+            dest.with_suffix(dest.suffix + f".part{i}").replace(bad)
+        raise IOError("安装包 sha256 校验不对，不安装；损坏分片已改名 .bad 留档，点重试重新下载")
     assembling.replace(dest)
     for i in range(1, len(parts) + 1):
         dest.with_suffix(dest.suffix + f".part{i}").unlink(missing_ok=True)
+    if progress_cb:
+        progress_cb(total, total, 0)  # 进度条明确走满
     return dest
+
+def _verify_downloaded(dest, sha256="", total_size=0):
+    """下载后总校验：大小（清单给了就必须对上）+ MZ/zip 结构 + sha256。
+    失败抛 IOError 并写明原因；不删文件，保留策略由调用方决定。"""
+    verify_package(dest, expected_size=int(total_size or 0))
+    if sha256 and _sha256_file(dest).lower() != str(sha256).strip().lower():
+        raise IOError("安装包 sha256 校验不对，不安装")
+
+def _retain_failed_package(dest, total_size=0):
+    """校验失败的包怎么留：没下满的改回 .part 下次续传；已下满却坏的改名
+    .bad 留档（原样留 .part 会被当成下满的包反复校验、永远装不上）。返回说明。"""
+    dest = Path(dest)
+    part = dest.with_suffix(dest.suffix + ".part")
+    try:
+        size = dest.stat().st_size if dest.exists() else 0
+        if size and int(total_size or 0) and size < int(total_size):
+            dest.replace(part)
+            return f"已下 {size}/{int(total_size)} 字节保留为 .part，点重试自动续传"
+        if size:
+            bad = dest.with_suffix(dest.suffix + ".bad")
+            dest.replace(bad)
+            return f"坏包已保留为 {bad.name}，点重试重新下载"
+    except OSError as e:
+        return f"坏包保留失败（{e}），点重试重新下载"
+    return "点重试重新下载"
 
 def download_update(url, dest, progress_cb=None, cancel_event=None, source_cb=None,
                     parts=None, sha256="", total_size=0):
-    """更新包下载入口：有分片先走国内源分片，失败自动回退整包多源。"""
+    """更新包下载入口：有分片先走国内源分片，失败自动回退整包多源。
+    下满后统一校验大小/MZ（或 zip）/sha256，全过才返回 dest。
+    取消/下载失败保留 .part 续传；校验失败按 _retain_failed_package 留档。"""
     parts = normalize_parts(parts)
     urls = expand_download_urls(url) if url else []
+    dest = Path(dest); dest.parent.mkdir(parents=True, exist_ok=True)
+    total_size = int(total_size or 0)
+    # 上次已下好且校验过的完整包（比如装的时候失败了）：直接用，不重下。
+    # 只在清单给了 sha256 或总大小、能确证是这一版时才免下载。
+    if dest.exists() and (sha256 or total_size):
+        try:
+            _verify_downloaded(dest, sha256=sha256, total_size=total_size)
+            if progress_cb:
+                size = dest.stat().st_size
+                progress_cb(size, total_size or size, 0)
+            return dest
+        except Exception:
+            pass  # 旧包对不上就正常走下载，落盘时覆盖
     if parts:
         try:
-            return download_parts(parts, dest, progress_cb=progress_cb,
-                                  cancel_event=cancel_event, source_cb=source_cb,
-                                  sha256=sha256, total_size=total_size)
+            result = download_parts(parts, dest, progress_cb=progress_cb,
+                                    cancel_event=cancel_event, source_cb=source_cb,
+                                    sha256=sha256, total_size=total_size)
         except InterruptedError:
             raise
         except Exception as e:
@@ -1206,36 +1310,64 @@ def download_update(url, dest, progress_cb=None, cancel_event=None, source_cb=No
                 source_cb("整包源", True)
             try:
                 result = stream_download(urls, dest, progress_cb=progress_cb,
-                                         cancel_event=cancel_event, source_cb=source_cb)
+                                         cancel_event=cancel_event, source_cb=source_cb,
+                                         expected_size=total_size)
             except InterruptedError:
                 raise
             except Exception as e2:
                 raise IOError(f"国内源分片失败（{e}）；整包下载也失败：{e2}")
     elif urls:
+        # 完整 .part 残留先验：对得上直接落盘，坏了清掉重下，避免死循环
+        part = dest.with_suffix(dest.suffix + ".part")
+        if total_size and part.exists() and part.stat().st_size == total_size:
+            try:
+                _verify_downloaded(part, sha256=sha256, total_size=total_size)
+                part.replace(dest)
+                if progress_cb:
+                    progress_cb(total_size, total_size, 0)
+                return dest
+            except Exception:
+                part.replace(dest.with_suffix(dest.suffix + ".bad"))
         result = stream_download(urls, dest, progress_cb=progress_cb,
-                                 cancel_event=cancel_event, source_cb=source_cb)
+                                 cancel_event=cancel_event, source_cb=source_cb,
+                                 expected_size=total_size)
     else:
-        raise IOError("没有可用的下载地址")
-    if sha256 and _sha256_file(dest).lower() != str(sha256).strip().lower():
-        Path(dest).unlink(missing_ok=True)
-        raise IOError("安装包 sha256 校验不对，不安装")
+        raise IOError("更新清单没有可用的下载地址（整包和分片都没有）")
+    try:
+        _verify_downloaded(dest, sha256=sha256, total_size=total_size)
+    except Exception as e:
+        raise IOError(f"{e}；{_retain_failed_package(dest, total_size)}")
+    if progress_cb:
+        size = dest.stat().st_size
+        progress_cb(size, total_size or size, 0)  # 校验通过，进度条走满
     return result
 
-def verify_exe(path):
-    """校验 exe 安装包：PE 头 MZ 且大小>0，返回字节数；坏包抛异常。"""
+def verify_exe(path, expected_size=0):
+    """校验 exe 安装包：大小（清单给了必须对上）+ PE 头 MZ，返回字节数；坏包抛异常。"""
     path = Path(path)
     size = path.stat().st_size
     if size <= 0:
-        raise IOError("安装包为空，请重新下载")
+        raise IOError("安装包为空（0 字节），请重新下载")
+    if int(expected_size or 0) and size != int(expected_size):
+        raise IOError(f"安装包大小不对：已下 {size} 字节，清单应为 {int(expected_size)} 字节，不安装")
     with open(path, "rb") as f:
         if f.read(2) != b"MZ":
-            raise IOError("安装包损坏（不是有效的 exe），请重新下载")
+            raise IOError("安装包损坏（文件头不是 MZ，不是有效的 exe），不安装，请重新下载")
     return size
 
-def verify_package(path):
-    """按扩展名校验更新包：.exe 走 PE 头校验，其余走 zip 校验。"""
-    if str(path).lower().endswith(".exe"):
-        return verify_exe(path)
+def verify_package(path, expected_size=0):
+    """按扩展名校验更新包：.exe 走大小+MZ 校验，其余走大小+zip 校验。
+    .exe.part / .exe.bad 这类保留文件按去掉尾缀后的真扩展名判定。"""
+    name = str(path).lower()
+    for tail in (".part", ".bad", ".assembling"):
+        if name.endswith(tail):
+            name = name[: -len(tail)]
+            break
+    if name.endswith(".exe"):
+        return verify_exe(path, expected_size=expected_size)
+    size = Path(path).stat().st_size
+    if int(expected_size or 0) and size != int(expected_size):
+        raise IOError(f"更新包大小不对：已下 {size} 字节，清单应为 {int(expected_size)} 字节，不安装")
     return verify_zip(path)
 
 def verify_zip(path):
@@ -1278,6 +1410,106 @@ def write_update_script(new_dir, app_dir):
     script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
     return script
 
+def silent_install_command(installer, install_dir):
+    """NSIS 静默安装命令：/S 全静默（无向导），/D= 指定目录且必须放最后、不加引号。"""
+    return [str(installer), "/S", "/NOLAUNCH", f"/D={install_dir}"]
+
+def write_silent_install_script(installer, install_dir, version, pid=None, temp_dir=None):
+    """生成全自动静默安装辅助脚本（PowerShell），返回 (脚本路径, 日志路径)。
+
+    为什么要辅助脚本而不是直接 Popen 安装包：
+    1. 旧版进程必须先退出文件才不被占用，脚本等本进程 PID 消失再装；
+    2. 要等安装包跑完看退出码：成功自动重启新版，失败弹窗写明原因并重启旧版，
+       不能装完/装失败都无声无息；
+    3. 脚本和日志放系统 TEMP：安装包会清理程序目录下的 updates/，
+       脚本若放在那里会在安装中途被删掉、装完就没人负责重启了；
+    4. 用 PowerShell 而不是 .bat：中文路径在 bat 里有编码/字节偏移坑，
+       ps1 带 BOM 的 UTF-8 在中文 Windows 上稳。
+    安装包 installer.nsi 的 .onInit 会把目录强制改到 D/E/F 盘的 AI批量混剪
+    （盖掉 /D=），所以装完按 version.py 里的新版本号探测真实安装目录再启动，
+    探测不到按失败处理并重启旧版，绝不重启到旧版还以为更新成功。"""
+    installer = Path(installer); install_dir = Path(install_dir)
+    pid = int(pid or os.getpid())
+    tmp = Path(temp_dir or tempfile.gettempdir())
+    tmp.mkdir(parents=True, exist_ok=True)
+    script = tmp / f"hunjian_silent_update_{pid}.ps1"
+    log = tmp / f"hunjian_silent_update_{pid}.log"
+    ver = str(version).strip().lstrip("vV")
+
+    def q(v):  # PowerShell 单引号字符串转义
+        return "'" + str(v).replace("'", "''") + "'"
+
+    lines = [
+        "$ErrorActionPreference = 'Continue'",
+        f"$Installer = {q(installer)}",
+        f"$InstallDir = {q(install_dir)}",
+        f"$Log = {q(log)}",
+        f"$NewVer = {q(ver)}",
+        "function Write-Log($m) {",
+        "  Add-Content -LiteralPath $Log -Encoding UTF8 -Value "
+        "('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m)",
+        "}",
+        "Write-Log \"silent update to v$NewVer start\"",
+        "Write-Log \"installer=$Installer\"",
+        "Write-Log \"install_dir=$InstallDir\"",
+        "$waited = 0",
+        f"while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $waited -lt 60) {{",
+        "  Start-Sleep -Seconds 1; $waited++",
+        "}",
+        "Write-Log 'old process exited, running installer /S'",
+        "$rc = -1",
+        "try {",
+        "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
+        "  $psi.FileName = $Installer",
+        # NSIS: /S 静默；/D= 必须最后且不加引号（目录含空格也一样），故手工拼参数串
+        "  $psi.Arguments = \"/S /NOLAUNCH /D=$InstallDir\"",
+        "  $psi.UseShellExecute = $false",
+        "  $proc = [System.Diagnostics.Process]::Start($psi)",
+        "  $proc.WaitForExit()",
+        "  $rc = $proc.ExitCode",
+        "} catch {",
+        "  Write-Log \"installer launch failed: $_\"",
+        "}",
+        "Write-Log \"installer exit code=$rc\"",
+        "$found = $null",
+        "if ($rc -eq 0) {",
+        "  $candidates = @('D:\\AI批量混剪', 'E:\\AI批量混剪', 'F:\\AI批量混剪',"
+        " (Join-Path $env:LOCALAPPDATA 'AI批量混剪'), $InstallDir)",
+        "  foreach ($d in $candidates) {",
+        "    $vf = Join-Path $d 'version.py'",
+        "    if ((Test-Path -LiteralPath $vf) -and "
+        "(Select-String -LiteralPath $vf -SimpleMatch $NewVer -Quiet)) {",
+        "      $found = $d; break",
+        "    }",
+        "  }",
+        "}",
+        "if ($found) {",
+        "  Write-Log \"launching new version from $found\"",
+        "  Start-Process -FilePath (Join-Path $found 'run.bat') -WorkingDirectory $found",
+        "  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
+        "  exit 0",
+        "}",
+        "if ($rc -eq 0) { $rc = 'notfound' }",
+        "Write-Log \"update failed rc=$rc\"",
+        "try {",
+        "  Add-Type -AssemblyName System.Windows.Forms",
+        "  $msg = \"新版本 v$NewVer 静默安装失败（安装程序退出码 $rc）。`n`n\" +",
+        "    \"安装包已保留：$Installer`n日志：$Log`n`n\" +",
+        "    '已重新打开当前版本。可在软件里点「检查更新」重试，或双击安装包手动安装。'",
+        "  [System.Windows.Forms.MessageBox]::Show($msg, 'AI批量混剪 更新失败') | Out-Null",
+        "} catch {",
+        "  Write-Log \"failure message box failed: $_\"",
+        "}",
+        "$oldRun = Join-Path $InstallDir 'run.bat'",
+        "if (Test-Path -LiteralPath $oldRun) {",
+        "  Start-Process -FilePath $oldRun -WorkingDirectory $InstallDir",
+        "}",
+        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
+    ]
+    # utf-8-sig: Windows PowerShell 5.1 靠 BOM 识别 UTF-8，否则中文路径乱码
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8-sig")
+    return script, log
+
 class _DownloadWorker(QThread):
     progress = Signal(int, int, float)
     source = Signal(str, bool)
@@ -1295,7 +1527,8 @@ class _DownloadWorker(QThread):
                             cancel_event=self.cancel_event,
                             source_cb=lambda label, switched: self.source.emit(label, switched),
                             parts=self.parts, sha256=self.sha256, total_size=self.total_size)
-            verify_package(self.dest)
+            # download_update 内已校验大小/MZ/sha256，这里再验一次大小+MZ 兜底
+            verify_package(self.dest, expected_size=int(self.total_size or 0))
             self.done.emit(str(self.dest))
         except InterruptedError:
             self.cancelled.emit()
@@ -1303,7 +1536,8 @@ class _DownloadWorker(QThread):
             self.failed.emit(str(e))
 
 class UpdateDownloadDialog(GlassDialog):
-    """软件内下载新版：进度条+取消，失败可重试/网页兜底，下完解压并更新。"""
+    """全自动更新：进度条下载走满→校验大小/MZ/sha256→静默安装（/S，无向导）
+    →装完自动重启新版。失败明确提示原因，.part 保留点重试续传。"""
     def __init__(self, parent, url, version, parts=None, sha256="", total_size=0):
         super().__init__(parent)
         self.urls = expand_download_urls(url) if url else []
@@ -1315,15 +1549,16 @@ class UpdateDownloadDialog(GlassDialog):
         self.setWindowTitle(f"下载新版本 v{version}"); self.resize(560, 300)
         self.setWindowIcon(app_icon())
         lay = QVBoxLayout(self)
-        self.info = QLabel(f"正在下载 v{version} 安装包…"); lay.addWidget(self.info)
+        self.info = QLabel(f"正在下载 v{version} 安装包，下完自动静默安装并重启…"); lay.addWidget(self.info)
         self.bar = QProgressBar(); self.bar.setRange(0, 100); self.bar.setValue(0); lay.addWidget(self.bar)
-        self.detail = QLabel("准备中…"); lay.addWidget(self.detail)
+        self.detail = QLabel("准备中…"); self.detail.setWordWrap(True); lay.addWidget(self.detail)
         row = QHBoxLayout()
         self.cancel_btn = QPushButton("取消下载"); self.cancel_btn.clicked.connect(self._cancel)
         self.retry_btn = QPushButton("重试"); self.retry_btn.setVisible(False); self.retry_btn.clicked.connect(self._start)
         self.web_btn = QPushButton("打开网页下载"); self.web_btn.setVisible(False)
         self.web_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
-        self.is_exe = self.url.rstrip("/").lower().endswith(".exe") or bool(self.parts)
+        self.is_exe = (self.url.split("?")[0].split("#")[0].rstrip("/").lower().endswith(".exe")
+                       or bool(self.parts))
         self.apply_btn = QPushButton("立即安装" if self.is_exe else "解压并更新"); self.apply_btn.setObjectName("loginBtn")
         self.apply_btn.setVisible(False); self.apply_btn.clicked.connect(self._apply)
         for b in [self.cancel_btn, self.retry_btn, self.web_btn, self.apply_btn]: row.addWidget(b)
@@ -1331,13 +1566,32 @@ class UpdateDownloadDialog(GlassDialog):
         self.worker = None; self.zip_path = None
         QTimer.singleShot(100, self._start)
     def _dest(self):
-        name = self.url.rstrip("/").rsplit("/", 1)[-1] or f"ai-batch-editor-v{self.version}-setup.exe"
-        if not name.lower().endswith((".zip", ".exe")): name += ".zip"
+        clean = self.url.split("?")[0].split("#")[0].rstrip("/")
+        name = clean.rsplit("/", 1)[-1] if clean else ""
+        if not name.lower().endswith((".zip", ".exe")):
+            name = f"ai-batch-editor-v{self.version}-setup.exe" if self.is_exe else f"ai-batch-editor-v{self.version}.zip"
         return BASE_DIR / "updates" / name
+    def _part_note(self):
+        """失败/取消时说明已下部分保留在哪、重试怎么续。"""
+        dest = self._dest(); mb = 1024 * 1024
+        kept = []
+        part = dest.with_suffix(dest.suffix + ".part")
+        if part.exists() and part.stat().st_size:
+            kept.append(f"{part.name}（{part.stat().st_size/mb:.1f} MB）")
+        for i in range(1, len(self.parts) + 1):
+            p = dest.with_suffix(dest.suffix + f".part{i}")
+            if p.exists() and p.stat().st_size:
+                kept.append(f"{p.name}（{p.stat().st_size/mb:.1f} MB）")
+        if kept:
+            return "已下部分已保留：" + "、".join(kept) + "，点「重试」自动续传，不用从头下。"
+        return "点「重试」重新下载。"
     def _start(self):
+        if self.worker is not None and self.worker.isRunning():
+            return  # 防连点重试开两个下载线程抢同一个 .part
         self.retry_btn.setVisible(False); self.web_btn.setVisible(False); self.apply_btn.setVisible(False)
         self.cancel_btn.setVisible(True); self.cancel_btn.setEnabled(True)
-        self.bar.setValue(0); self.info.setText(f"正在下载 v{self.version} 安装包…"); self.detail.setText("连接中…")
+        self.bar.setRange(0, 100); self.bar.setValue(0)
+        self.info.setText(f"正在下载 v{self.version} 安装包，下完自动静默安装并重启…"); self.detail.setText("连接中…")
         self.worker = _DownloadWorker(self.urls, self._dest(), parts=self.parts,
                                       sha256=self.sha256, total_size=self.total_size)
         self.worker.progress.connect(self._on_progress)
@@ -1357,7 +1611,9 @@ class UpdateDownloadDialog(GlassDialog):
     def _on_progress(self, done, total, speed):
         mb = 1024 * 1024
         src = f"　源：{self.source_label_now}" if self.source_label_now else ""
+        total = int(total or 0) or int(self.total_size or 0)
         if total:
+            done = min(int(done), total)
             self.bar.setRange(0, 100); self.bar.setValue(int(done * 100 / total))
             self.detail.setText(f"{done/mb:.1f} MB / {total/mb:.1f} MB　速度 {speed/mb:.1f} MB/s{src}")
         else:
@@ -1366,65 +1622,100 @@ class UpdateDownloadDialog(GlassDialog):
     def _on_done(self, path):
         self.zip_path = Path(path)
         self.bar.setRange(0, 100); self.bar.setValue(100)
-        self.info.setText("下载完成，安装包校验通过")
-        self.detail.setText(f"已保存到 {path}")
-        self.cancel_btn.setVisible(False); self.apply_btn.setVisible(True)
+        self.info.setText("下载完成，大小/MZ 校验通过，正在自动静默安装…")
+        self.detail.setText(f"安装包：{path}\n软件将自动退出、静默安装新版并重新打开，不用点安装向导。")
+        self.cancel_btn.setVisible(False); self.apply_btn.setVisible(False)
+        QTimer.singleShot(600, self._apply)  # 全自动：下完直接装，不等人工点按钮
     def _on_failed(self, err):
-        self.info.setText("下载失败")
-        self.detail.setText(f"{err}\n可重试，或打开网页手动下载。")
-        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+        self.info.setText("更新失败")
+        self.detail.setText(f"原因：{err}\n{self._part_note()}")
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True)
+        self.web_btn.setVisible(bool(self.url))
     def _on_cancelled(self):
-        self.info.setText("已取消下载"); self.detail.setText("")
-        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True); self.web_btn.setVisible(True)
+        self.info.setText("已取消下载")
+        self.detail.setText(self._part_note())
+        self.cancel_btn.setVisible(False); self.retry_btn.setVisible(True)
+        self.web_btn.setVisible(bool(self.url))
     def _cancel(self):
         if self.worker and self.worker.isRunning():
             self.worker.cancel_event.set(); self.cancel_btn.setEnabled(False); self.info.setText("正在取消…")
         else:
             self.reject()
     def _apply(self):
+        """下完自动调用：exe 走 NSIS /S 静默安装+自动重启；zip 走覆盖+重启脚本。
+        启动安装失败不退出软件，明确报原因并给出重试按钮。"""
+        if not self.zip_path or not Path(self.zip_path).exists():
+            self._on_failed(f"安装包不见了：{self.zip_path}，请重试下载")
+            return
         if self.is_exe:
             if not sys.platform.startswith("win"):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.zip_path).parent)))
                 QMessageBox.information(self, "已下载", f"安装包已下载到 {self.zip_path}，请在 Windows 上运行安装。")
                 self.accept(); return
-            if QMessageBox.question(self, "立即安装",
-                    "将退出软件并打开安装向导，按提示下一步即可（卡密和素材不动）。确定安装吗？") != QMessageBox.Yes:
+            try:
+                verify_package(self.zip_path, expected_size=int(self.total_size or 0))
+                script, _log = write_silent_install_script(self.zip_path, BASE_DIR, self.version)
+                flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-WindowStyle", "Hidden", "-File", str(script)],
+                    creationflags=flags, close_fds=True)
+            except Exception as e:
+                _log_swallowed("silent_install_launch", e)
+                self.info.setText("自动安装没启动起来")
+                self.detail.setText(f"原因：{type(e).__name__}: {e}\n"
+                                    f"安装包已保留：{self.zip_path}\n"
+                                    "点「立即安装」重试，或双击安装包手动安装。")
+                self.apply_btn.setVisible(True); self.web_btn.setVisible(bool(self.url))
                 return
-            subprocess.Popen([str(self.zip_path)], cwd=str(Path(self.zip_path).parent))
+            self.info.setText("正在静默安装新版，装完自动重新打开…")
             self.accept(); QApplication.quit(); return
         try:
             out_dir = BASE_DIR / "updates" / f"v{self.version}"
             if out_dir.exists(): shutil.rmtree(out_dir)
             new_dir = extract_update(self.zip_path, out_dir)
         except Exception as e:
-            QMessageBox.warning(self, "解压失败", f"解压失败：{e}"); return
+            self.info.setText("解压失败")
+            self.detail.setText(f"原因：{e}\n更新包已保留：{self.zip_path}，点「重试」重新下载。")
+            self.retry_btn.setVisible(True); self.web_btn.setVisible(bool(self.url))
+            return
         if not sys.platform.startswith("win"):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(new_dir)))
             QMessageBox.information(self, "已解压", f"新版已解压到 {new_dir}，请手动覆盖旧版目录。")
             self.accept(); return
-        if QMessageBox.question(self, "解压并更新",
-                "将退出软件，自动把新版覆盖到当前目录（素材/输出/缓存不动）并重启。确定更新吗？") != QMessageBox.Yes:
+        try:
+            script = write_update_script(new_dir, BASE_DIR)
+            subprocess.Popen(["cmd", "/c", str(script)],
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except Exception as e:
+            _log_swallowed("zip_update_launch", e)
+            self.info.setText("自动更新没启动起来")
+            self.detail.setText(f"原因：{type(e).__name__}: {e}\n新版已解压到 {new_dir}，可手动覆盖旧版目录。")
+            self.apply_btn.setVisible(True)
             return
-        script = write_update_script(new_dir, BASE_DIR)
-        subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         self.accept(); QApplication.quit()
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
-            self.worker.cancel_event.set(); self.worker.wait(3000)
+            self.worker.cancel_event.set()
+            if not self.worker.wait(3000):
+                # 线程还没停就关窗会让 QThread 被销毁而崩；先拦住，等取消生效
+                self.info.setText("正在取消下载，稍等一下…")
+                event.ignore(); return
         super().closeEvent(event)
 
 # ---------------- 新手教学引导 ----------------
 def tutorial_done():
     try:
         return bool(json.loads((BASE_DIR / "tutorial_done.json").read_text(encoding="utf-8")).get("done"))
-    except Exception:
-        return False
+    except (OSError, ValueError, AttributeError):
+        return False  # 没记录/记录坏了就当没做过教学
 
 def mark_tutorial_done():
     try:
         (BASE_DIR / "tutorial_done.json").write_text(json.dumps({"done": True}), encoding="utf-8")
-    except Exception:
-        pass
+    except OSError as e:
+        _log_swallowed("mark_tutorial_done", e)
 
 class TutorialOverlay(QWidget):
     """新手村教学：半透明遮罩+黄色高亮描边+白色气泡卡，分关卡引导。"""
@@ -1678,8 +1969,9 @@ def asr_model_missing():
 
 def _cloud_cfg():
     try:
-        return json.loads((BASE_DIR / "cloud_config.json").read_text(encoding="utf-8"))
-    except Exception:
+        cfg = json.loads((BASE_DIR / "cloud_config.json").read_text(encoding="utf-8"))
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
         return {}
 
 class _ModelDownloadWorker(QThread):
@@ -1761,15 +2053,15 @@ def load_ui_mode():
         mode = json.loads((BASE_DIR / "ui_state.json").read_text(encoding="utf-8")).get("mode")
         if mode in ("simple", "full"):
             return mode
-    except Exception:
-        pass
+    except (OSError, ValueError, AttributeError):
+        pass  # 没记录/记录坏了走默认
     return "simple"  # 新手默认简单模式开局
 
 def save_ui_mode(mode):
     try:
         (BASE_DIR / "ui_state.json").write_text(json.dumps({"mode": mode}), encoding="utf-8")
-    except Exception:
-        pass
+    except OSError as e:
+        _log_swallowed("save_ui_mode", e)
 
 class SettingsDialog(GlassDialog):
     """设定弹窗：聚合更新/卡密/教学/模式/输出文件夹（原入口保留）。"""
@@ -1918,7 +2210,8 @@ class TimelineDialog(GlassDialog):
                 saved = json.loads(self._autosave_file.read_text(encoding="utf-8"))
                 if saved.get("clips"):
                     self._load(saved); self.logw.append("已恢复上次自动保存的时间轴")
-            except Exception: pass
+            except Exception as e:
+                self.logw.append(f"自动保存的时间轴恢复失败（{e}），从空白开始")
         self._autosave_timer = QTimer(self); self._autosave_timer.setInterval(15000)
         self._autosave_timer.timeout.connect(self._autosave); self._autosave_timer.start()
         QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._undo)
@@ -1930,7 +2223,8 @@ class TimelineDialog(GlassDialog):
             tl = self._timeline()
             if tl["clips"]:
                 self._autosave_file.write_text(json.dumps(tl, ensure_ascii=False), encoding="utf-8")
-        except Exception: pass
+        except Exception as e:
+            _log_swallowed("timeline_autosave", e)  # 每15秒一次，只留痕不刷屏弹窗
     def _add_audio(self, path=None, start=0.0, volume=0.4):
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "选择音频", "", "音频 (*.mp3 *.wav *.m4a *.aac *.flac)")
@@ -2209,33 +2503,41 @@ class Main(QMainWindow):
             self.update_btn.setEnabled(True); self.update_btn.setText("检查更新")
         if r is None:
             if manual:
-                QMessageBox.information(self, "检查更新", "检查失败，稍后再试")
+                reason = getattr(self._update_worker, "error", "") or "原因未知"
+                QMessageBox.warning(self, "检查更新",
+                                    f"检查失败，更新清单没拉下来。\n\n原因：{reason}\n\n"
+                                    "请确认网络能打开网页，稍后再点「检查更新」重试。")
             return
-        if not r["has_update"]:
+        if not r.get("has_update"):
             if manual:
                 QMessageBox.information(self, "检查更新", f"已是最新版（v{APP_VERSION}）")
             return
-        if not manual and not r["force"] and update_check.prompted_today(r["latest_version"]):
+        if not manual and not r.get("force") and update_check.prompted_today(r["latest_version"]):
             return  # 同一版本今天提示过，不重复弹（强制更新除外）
         update_check.mark_prompted(r["latest_version"])
-        lines = "\n".join(f"· {x}" for x in r["changelog"]) or "· 修复问题，提升稳定性"
+        lines = "\n".join(f"· {x}" for x in r.get("changelog") or []) or "· 修复问题，提升稳定性"
         box = QMessageBox(self)
         box.setWindowTitle("有新版本")
         box.setText(f"发现新版本 v{r['latest_version']}（当前 v{APP_VERSION}）\n\n更新说明：\n{lines}\n\n"
-                    "点「立即更新」在软件内下载安装包，下完打开安装向导，不跳网页。")
+                    "点「立即更新」全自动完成：软件内下载→校验→静默安装→自动重启，"
+                    "不用点安装向导，卡密和素材不动。")
         btn_now = box.addButton("立即更新", QMessageBox.AcceptRole)
-        btn_later = None if r["force"] else box.addButton("稍后再说", QMessageBox.RejectRole)
+        btn_later = None if r.get("force") else box.addButton("稍后再说", QMessageBox.RejectRole)
         box.setDefaultButton(btn_now)
         box.exec()
         if box.clickedButton() is btn_now:
-            if r.get("download_urls") or r["download_url"] or r.get("parts"):
-                UpdateDownloadDialog(self, r.get("download_urls") or r["download_url"],
+            if r.get("download_urls") or r.get("download_url") or r.get("parts"):
+                UpdateDownloadDialog(self, r.get("download_urls") or r.get("download_url"),
                                      r["latest_version"], parts=r.get("parts"),
                                      sha256=r.get("sha256", ""),
                                      total_size=r.get("total_size", 0)).exec()
-            if r["force"]:
+            else:
+                QMessageBox.warning(self, "更新失败",
+                                    f"发现新版本 v{r['latest_version']}，但更新清单里没有下载地址，"
+                                    "没法自动更新。请联系作者，或等清单修复后再检查。")
+            if r.get("force"):
                 QApplication.quit()  # 强制更新：更新流程结束（含取消）后本版退出
-        elif r["force"]:
+        elif r.get("force"):
             QApplication.quit()  # 强制更新关弹窗等于退出
     def build(self):
         root = GlassWidget(); self.setCentralWidget(root)
@@ -2478,8 +2780,9 @@ class Main(QMainWindow):
             if rem <= 0:
                 return "卡密已到期，请续费"
             return f"卡密到期：{_server_time_txt(info['expires'])}（剩{format_remaining(rem)}）"
-        except Exception:
-            return "卡密到期："
+        except Exception as e:
+            _log_swallowed("lic_text", e)
+            return "卡密到期：读取失败"
     # ---------------- 卡密到期锁定 ----------------
     def _lic_expired_now(self):
         info = license_info_from_state(load_state())
@@ -2582,8 +2885,11 @@ class Main(QMainWindow):
                 self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
             elif self._lic_locked and not self._lic_expired_now():
                 self._set_lic_locked(False)
-        except Exception:
-            pass
+        except Exception as e:
+            # 每分钟跑一次：只记第一次，避免 crash.log 被刷爆；锁定状态保持原样
+            if not getattr(self, "_lic_tick_err_logged", False):
+                self._lic_tick_err_logged = True
+                _log_swallowed("lic_tick", e)
     def _lic_periodic_check(self):
         if getattr(self, "_lic_worker", None) is not None and self._lic_worker.isRunning():
             return
@@ -2856,8 +3162,8 @@ def _server_time_txt(v):
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return str(v)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(v)  # 时间格式认不出就原样显示，不编造
 
 def _remaining_seconds_of(info):
     if info.get("permanent"):
@@ -2866,8 +3172,8 @@ def _remaining_seconds_of(info):
     try:
         if rem is not None:
             return max(0.0, float(rem))
-    except Exception:
-        pass
+    except (TypeError, ValueError):
+        pass  # remaining 不是数字就改用 expires 推算
     exp = info.get("expires", "")
     if exp and exp != "永久":
         try:
@@ -2876,7 +3182,7 @@ def _remaining_seconds_of(info):
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return max(0.0, dt.timestamp() - time.time())
-        except Exception:
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
     return None
 
@@ -2922,8 +3228,8 @@ def license_info_from_state(st):
         # remaining 是上次校验时的值，按流逝时间扣减
         try:
             rem = float(rem) - max(0.0, time.time() - float(st.get("last_check") or time.time()))
-        except Exception:
-            rem = None
+        except (TypeError, ValueError):
+            rem = None  # 改用 expires 推算
     if rem is None and not permanent and expires:
         ts = _exp_ts(expires)
         rem = ts - time.time() if ts else None
@@ -2945,8 +3251,8 @@ def _save_license_state(info):
 def _buy_contact():
     try:
         cfg = json.loads((Path(__file__).resolve().parent / "cloud_config.json").read_text(encoding="utf-8"))
-        return str(cfg.get("buy_contact") or "").strip()
-    except Exception:
+        return str(cfg.get("buy_contact") or "").strip() if isinstance(cfg, dict) else ""
+    except (OSError, ValueError):
         return ""
 
 class _LicenseCheckWorker(QThread):
@@ -3027,8 +3333,11 @@ def state_file():
     return Path(__file__).resolve().parent / "license_state.json"
 
 def load_state():
-    try: return json.loads(state_file().read_text(encoding="utf-8"))
-    except Exception: return {}
+    try:
+        st = json.loads(state_file().read_text(encoding="utf-8"))
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}  # 没状态/状态坏了按未登录处理，登录流程会明确报错
 
 def save_state(st):
     state_file().write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
@@ -3036,11 +3345,12 @@ def save_state(st):
 def _exp_ts(v):
     try:
         n = float(v); return n / 1000 if n > 1e12 else n
-    except Exception:
+    except (TypeError, ValueError):
         try:
             from datetime import datetime
             return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
-        except Exception: return 0
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 0  # 解析不了按已过期处理（离线宽限不放行）
 
 def _offline_ok():
     st = load_state()

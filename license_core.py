@@ -1,4 +1,4 @@
-import hashlib, json, os, platform, time, urllib.request, urllib.error, uuid
+import hashlib, json, os, platform, urllib.request, urllib.error, uuid
 from pathlib import Path
 
 def machine_code():
@@ -17,8 +17,11 @@ def machine_code():
 def _servers():
     try:
         cfg = json.loads((Path(__file__).resolve().parent / "cloud_config.json").read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict): return []
+        _backups = cfg.get("backup_servers", []) or []
+        if isinstance(_backups, str): _backups = [_backups]  # 写成单个字符串时别逐字符拆
         out = []
-        for v in [cfg.get("server", "")] + list(cfg.get("backup_servers", []) or []):
+        for v in [cfg.get("server", "")] + list(_backups):
             v = str(v).strip().rstrip("/")
             if v and v not in out: out.append(v)
         return out
@@ -35,18 +38,28 @@ def _post(path, payload):
         try:
             with urllib.request.urlopen(req, timeout=8) as r:
                 out = json.loads(r.read().decode("utf-8"))
+                if not isinstance(out, dict):
+                    last = {"ok": False, "error": "云验证服务器返回格式不对"}; continue
                 # 双服过渡：主服说卡密无效时试备用服（老卡可能还在旧服）
                 if not out.get("ok") and out.get("error") == "卡密无效" and server != servers[-1]:
                     last = out; continue
                 return out
         except urllib.error.HTTPError as e:
-            try: return json.loads(e.read().decode("utf-8"))
+            try:
+                out = json.loads(e.read().decode("utf-8"))
+                if not isinstance(out, dict): raise ValueError("bad json")
+                # HTTP错误码下同样试备用服（旧版直接返回，老卡在旧服也激活不了）
+                if not out.get("ok") and out.get("error") == "卡密无效" and server != servers[-1]:
+                    last = out; continue
+                return out
             except Exception: last = {"ok": False, "error": f"云验证服务器返回错误（状态码 {e.code}）"}
         except Exception:
             continue
     return last
 
 def _call(path, key):
+    key = str(key or "").strip()  # 粘贴卡密常带空格/换行，不去掉会被判无效
+    if not key: return False, {"error": "请先填写卡密"}
     out = _post(path, {"key": key, "machine": machine_code()})
     if out.get("ok"): return True, out
     return False, {"error": out.get("error", "验证失败")}

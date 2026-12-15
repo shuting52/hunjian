@@ -6,7 +6,7 @@
 与旧核心的根本区别：旧核心校验内部选段模型，本核心校验渲染成片本身；
 坏句在入池时就被逐段转写核对挡掉，选段只服务叙事角度。
 """
-import hashlib, json, math, os, random, re, struct, subprocess, time, wave
+import hashlib, json, math, os, random, re, shutil, struct, subprocess, threading, time, uuid, wave
 from pathlib import Path
 
 import app as _app
@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.95c"
+CORE_VERSION = "5.96c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
@@ -387,14 +387,29 @@ def _recognizer():
     _REC = _app._asr_recognizer()
     return _REC
 
+_PCM_FILE_LOCK = threading.RLock()  # ensure_verified持锁调用_decode_pcm，须可重入
 def _decode_pcm(path):
-    """解码16k单声道PCM（float列表）。切点以波形实测为准，不用ASR时间戳猜。"""
+    """解码16k单声道PCM（float列表）。切点以波形实测为准，不用ASR时间戳猜。
+    缓存文件原子写入+加锁：并行核对同源时旧版多线程同时写同一wav会读到半成品；
+    损坏缓存自动删掉重解，不毒化后续所有批次。"""
     key = hashlib.sha1(f"pcm2|{path}|{Path(path).stat().st_mtime}|{Path(path).stat().st_size}".encode()).hexdigest()
     wav = CACHE / f"core2_{key}.wav"
-    if not wav.exists():
-        run(["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn", "-ar", "16000", "-ac", "1", str(wav)])
-    w = wave.open(str(wav)); n = w.getnframes(); raw = w.readframes(n); w.close()
-    return [v / 32768.0 for v in struct.unpack(f"<{n}h", raw)]
+    for _try in range(2):
+        if not wav.exists() or wav.stat().st_size <= 44:
+            with _PCM_FILE_LOCK:
+                if not wav.exists() or wav.stat().st_size <= 44:
+                    _tmp = CACHE / f"core2_{key}_{uuid.uuid4().hex[:8]}.wav"
+                    run(["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn", "-ar", "16000", "-ac", "1", str(_tmp)])
+                    os.replace(_tmp, wav)
+        try:
+            w = wave.open(str(wav)); n = w.getnframes(); raw = w.readframes(n); w.close()
+            if len(raw) < n * 2: raise ValueError("pcm cache truncated")
+            return [v / 32768.0 for v in struct.unpack(f"<{n}h", raw[:n * 2])]
+        except Exception:
+            try: wav.unlink()
+            except Exception: pass
+            if _try == 1: raise
+    return []
 
 def _transcribe_samples(samples, sr=16000):
     rec = _recognizer()
@@ -611,7 +626,8 @@ def _pool_cache_key(items, opts):
     parts = []
     for it in items:
         p = Path(it["path"])
-        parts.append(f"{p}|{p.stat().st_mtime}|{p.stat().st_size}")
+        try: _st = p.stat(); parts.append(f"{p}|{_st.st_mtime}|{_st.st_size}")
+        except OSError: parts.append(f"{p}|missing")
     parts.append(f"dur{opts.get('dur_min')}-{opts.get('dur_max')}|core{CORE_VERSION}")
     return hashlib.sha1("|".join(parts).encode()).hexdigest()
 
@@ -634,12 +650,14 @@ def build_pool(items, opts, progress=None):
             pass
     units, main, report = _build_pool_uncached(items, opts, progress)
     try:
-        cache_file.write_text(json.dumps({
+        _tmp_cache = CACHE / f"{cache_file.name}.{uuid.uuid4().hex[:8]}.tmp"
+        _tmp_cache.write_text(json.dumps({
             "units": [{"src": u.src, "start": u.start, "end": u.end, "text": u.text,
                        "boundary": u.boundary, "kind": u.source_kind,
                        "dup_group": u.dup_group, "idx": u.idx,
                        "verified": u.verified} for u in units],
             "report": report}, ensure_ascii=False), encoding="utf-8")
+        os.replace(_tmp_cache, cache_file)
     except Exception as e:
         print(f"[core2] 入池缓存写入失败：{e}", flush=True)
     return units, main, report
@@ -647,15 +665,17 @@ def build_pool(items, opts, progress=None):
 def _save_pool_cache(units, report, items, opts):
     try:
         cache_file = CACHE / f"core2_pool_{_pool_cache_key(items, opts)}.json"
-        cache_file.write_text(json.dumps({
+        _tmp_cache = CACHE / f"{cache_file.name}.{uuid.uuid4().hex[:8]}.tmp"
+        _tmp_cache.write_text(json.dumps({
             "units": [{"src": u.src, "start": u.start, "end": u.end, "text": u.text,
                        "boundary": u.boundary, "kind": u.source_kind,
                        "dup_group": u.dup_group, "idx": u.idx,
                        "verified": u.verified} for u in units
                       if u.source_kind in ("orig", "dup")],
             "report": report}, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+        os.replace(_tmp_cache, cache_file)
+    except Exception as e:
+        print(f"[core2] 入池缓存保存失败：{e}", flush=True)
 
 def _build_pool_uncached(items, opts, progress=None):
     """入池体检：逐源转写->整句单元->波形边界->逐段核对->去重打标。
@@ -754,19 +774,21 @@ def _tts_wav(text, out_wav):
             return Path(out_wav).exists() and Path(out_wav).stat().st_size > 2000
         if os.name == "nt":
             esc = text.replace("'", "''")
+            out_esc = str(out_wav).replace("'", "''")
             ps = ("Add-Type -AssemblyName System.Speech;"
                   "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
                   "$v=$s.GetInstalledVoices()|Where-Object{$_.VoiceInfo.Culture.Name -like 'zh*'}|Select-Object -First 1;"
                   "if($v){$s.SelectVoice($v.VoiceInfo.Name)};"
                   "$s.Rate=1;"
-                  f"$s.SetOutputToWaveFile('{out_wav}');"
+                  f"$s.SetOutputToWaveFile('{out_esc}');"
                   f"$s.Speak('{esc}');$s.Dispose()")
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
                            timeout=120, check=True, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, creationflags=flags)
             return Path(out_wav).exists() and Path(out_wav).stat().st_size > 2000
-    except Exception:
+    except Exception as e:
+        print(f"[core2] TTS生成失败：{e}", flush=True)
         return False
     return False
 
@@ -790,20 +812,30 @@ def make_tts_unit(text, pool_main, rng, opts, tag):
     if opts.get("out_w") and opts.get("out_h"):
         w, h = int(opts["out_w"]), int(opts["out_h"])
     if broll is not None:
-        # B-roll画面循环铺满TTS时长，音频换成TTS
-        run(["ffmpeg", "-y", "-stream_loop", "-1", "-ss", f"{broll.start:.3f}",
-             "-t", f"{max(broll.dur, 0.5):.3f}", "-i", broll.src,
-             "-i", str(wav), "-map", "0:v", "-map", "1:a",
-             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-             "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-             "-shortest", str(out)])
+        # 先截出B-roll片段再循环铺满TTS时长。旧版 -t 直接限成B-roll段长，
+        # TTS比画面长时价格尾被 -shortest 整段截掉（实测6秒TTS被2秒画面截成2秒）。
+        clip = TMP / f"core2_tts_{stamp}_clip.mp4"
+        try:
+            run(["ffmpeg", "-y", "-v", "error", "-ss", f"{broll.start:.3f}",
+                 "-t", f"{max(broll.dur, 0.5):.3f}", "-i", broll.src, "-an",
+                 "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(clip)])
+            run(["ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", str(clip),
+                 "-i", str(wav), "-map", "0:v", "-map", "1:a",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                 "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                 "-shortest", str(out)])
+        finally:
+            try: clip.unlink()
+            except Exception: pass
     else:
         run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=0x222222:s={w}x{h}:r=30",
              "-i", str(wav), "-map", "0:v", "-map", "1:a",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
              "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
              "-shortest", str(out)])
+    try: Path(wav).unlink()
+    except Exception: pass
     dur = float(probe(out).get("duration") or 0)
     if dur < 0.5:
         return None
@@ -824,20 +856,39 @@ def gen_price_cta_texts(opts, pool_main, audience):
     price = str(opts.get("product_price") or "").strip() or _price_from_pool(pool_main)
     notes = []
     if price:
-        ptxt = price if has_amount(price) else f"{price}元"
+        ptxt = price.replace("¥", "").replace("￥", "").strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", ptxt):
+            ptxt = ptxt + "元"
+        def _num_cn_str(a, ten_prefix=False):
+            _d = "零一二三四五六七八九"
+            a = a.lstrip("0") or "0"
+            if len(a) == 1: return _d[int(a)]
+            if len(a) == 2:
+                return (("一十" if ten_prefix else "十") if a[0] == "1" else _d[int(a[0])] + "十") + ("" if a[1] == "0" else _d[int(a[1])])
+            if len(a) == 3:
+                rest = a[1:]
+                if rest == "00": return _d[int(a[0])] + "百"
+                if rest[0] == "0": return _d[int(a[0])] + "百零" + _d[int(rest[1])]
+                return _d[int(a[0])] + "百" + _num_cn_str(rest, True)
+            if len(a) == 4:
+                rest = a[1:]
+                if rest == "000": return _d[int(a[0])] + "千"
+                if rest[0] == "0":
+                    tail = rest.lstrip("0")
+                    return _d[int(a[0])] + "千零" + (_num_cn_str(tail, True) if tail else "")
+                return _d[int(a[0])] + "千" + _num_cn_str(rest, True)
+            if len(a) == 5:
+                hi, lo = a[:1], a[1:]
+                if not lo.strip("0"): return _num_cn_str(hi) + "万"
+                if lo[0] == "0": return _num_cn_str(hi) + "万零" + _num_cn_str(lo.lstrip("0"))
+                return _num_cn_str(hi) + "万" + _num_cn_str(lo)
+            return "".join(_d[int(c)] for c in a)
         def _num_cn(m):
             x = m.group(0); _d = "零一二三四五六七八九"
             if "." in x:
                 a, b = x.split(".", 1)
                 return _num_cn_str(a) + "点" + "".join(_d[int(c)] for c in b)
             return _num_cn_str(x)
-        def _num_cn_str(a):
-            _d = "零一二三四五六七八九"
-            if len(a) == 2:
-                return ("十" if a[0] == "1" else _d[int(a[0])] + "十") + ("" if a[1] == "0" else _d[int(a[1])])
-            if len(a) == 3:
-                return _d[int(a[0])] + "百" + ("" if a[1:] == "00" else _num_cn_str(a[1:].lstrip("0") or "0"))
-            return "".join(_d[int(c)] for c in a)
         ptxt = re.sub(r"\d+(?:\.\d+)?", _num_cn, ptxt)
         price_text = f"今天下单，到手价只要{ptxt}，点开链接就能拍。"
     else:
@@ -903,11 +954,13 @@ def ensure_verified(u):
     if u.source_kind == "rejected":
         return False
     try:
-        if u.src not in _PCM_CACHE:
-            if len(_PCM_CACHE) > 6:
-                _PCM_CACHE.clear()
-            _PCM_CACHE[u.src] = _decode_pcm(u.src)
-        ok = _verify_unit(u, _PCM_CACHE[u.src])
+        with _PCM_FILE_LOCK:
+            if u.src not in _PCM_CACHE:
+                if len(_PCM_CACHE) > 6:
+                    _PCM_CACHE.clear()
+                _PCM_CACHE[u.src] = _decode_pcm(u.src)
+            _samples = _PCM_CACHE[u.src]
+        ok = _verify_unit(u, _samples)
     except Exception:
         ok = False
     if ok:
@@ -1176,7 +1229,7 @@ def _subtitle_chunks(text, seg_dur):
     t = _clean(_norm(text)).strip("，。、：:；;。！？!?")
     if len(t) < 4:
         return []
-    n = 1 if len(t) <= 14 else (2 if len(t) <= 28 else 3)
+    n = max(1, math.ceil(len(t) / 14))  # 旧版最多3块，长句每块20+字溢出画面
     per = (len(t) + n - 1) // n
     chunks = []
     for i in range(n):
@@ -1210,6 +1263,8 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
     二创处理（可开关、默认开）：变速/画面推近/画中画特写/贴纸/自己的字幕，
     均整段作用，不破坏整句完整与音画同步。返回 (out, 每段有效时长列表)。"""
     rng = rng or random.Random(7)
+    if not seq and not intro and not outro:
+        raise ValueError("没有可渲染的片段（素材池为空）")
     units = []
     if intro:
         units.append(("__intro__", intro[0], intro[1], intro[2], None))
@@ -1219,7 +1274,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
         units.append(("__outro__", outro[0], outro[1], outro[2], None))
     w, h = _app.RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
     if opts.get("out_w") and opts.get("out_h"):
-        w, h = int(opts["out_w"]), int(opts["out_h"])
+        w, h = max(2, int(opts["out_w"]) // 2 * 2), max(2, int(opts["out_h"]) // 2 * 2)
     fill = opts.get("fill") or "crop"
     erchuang = opts.get("erchuang", True)
     fx = {k: bool(erchuang and opts.get(k, True)) for k in
@@ -1233,7 +1288,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
         crf = str(max(0, min(51, int(float(opts["crf"])))))
     if opts.get("fast_mode"):
         preset = "ultrafast"
-    segdir = TMP / f"core2_segs_{int(time.time()*1000)}_{random.randint(0,99999)}"
+    segdir = TMP / f"core2_segs_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}"
     segdir.mkdir(parents=True, exist_ok=True)
     segfiles = []; seg_jobs = []; eff_durs = []; sfx_points = []
     GAP = 0.18
@@ -1325,14 +1380,21 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
                 venc = ["-c:v", "libx264", "-profile:v", "high", "-preset", preset,
                         "-b:v", f"{int(float(opts.get('bitrate_kbps') or 4000))}k"]
             # 输入只读本段dur，间隙由apad/tpad补（v5.74残字bug修复点）
-            cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{st:.3f}", "-i", str(p),
-                   "-t", f"{dur:.3f}", "-vf", vf, "-af", af] + venc + \
+            # 无音频源（片头/片尾常见）：补静音轨，否则该段无音频、concat整批失败
+            _silent = not info.get("has_audio")
+            _in_args = ["-ss", f"{st:.3f}", "-i", str(p)]
+            _map_args = []
+            if _silent:
+                _in_args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                _map_args = ["-map", "0:v:0", "-map", "1:a:0"]
+            cmd = ["ffmpeg", "-y", "-v", "error"] + _in_args + \
+                  ["-t", f"{dur:.3f}"] + _map_args + ["-vf", vf, "-af", af] + venc + \
                   ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "pcm_s16le",
                    "-ar", "48000", "-ac", "2", "-t", f"{seg_dur:.3f}", str(seg)]
             nv_cmd = None
             if _app._use_nvenc(opts):
-                nv_cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{st:.3f}", "-i", str(p),
-                          "-t", f"{dur:.3f}", "-vf", vf, "-af", af,
+                nv_cmd = ["ffmpeg", "-y", "-v", "error"] + _in_args + \
+                          ["-t", f"{dur:.3f}"] + _map_args + ["-vf", vf, "-af", af,
                           "-c:v", "h264_nvenc", "-profile:v", "high", "-preset", "p4", "-cq", crf,
                           "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "pcm_s16le",
                           "-ar", "48000", "-ac", "2", "-t", f"{seg_dur:.3f}", str(seg)]
@@ -1357,7 +1419,7 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
             for job in seg_jobs:
                 _run_job(job)
         lst = segdir / "list.txt"
-        lst.write_text("".join(f"file '{s}'\n" for s in segfiles), encoding="utf-8")
+        lst.write_text("".join("file '" + str(s).replace("'", "'\\''") + "'\n" for s in segfiles), encoding="utf-8")
         # 拼接重编码而非copy：copy时每段AAC priming/edit list被忽略，
         # 切点逐段漂移（实测第7段漂0.6秒），帧率也可能不归一。
         run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
@@ -1369,8 +1431,8 @@ def render_seq(seq, opts, out, intro=None, outro=None, rng=None):
         if sfx_points:
             try:
                 _overlay_sfx(out, sfx_points)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[core2] 特效声叠加失败，成片无特效声：{e}", flush=True)
     finally:
         for s in segfiles:
             try: s.unlink()
@@ -1394,14 +1456,14 @@ def _overlay_sfx(final, points):
         filters.append(f"[{i+1}:a]adelay={int(at*1000)}|{int(at*1000)},volume=0.35[s{i}]")
         labels.append(f"[s{i}]")
     filters.append("".join(labels) + f"amix=inputs={len(labels)}:duration=first:dropout_transition=0[a]")
-    tmpf = TMP / f"core2_sfxmix_{int(time.time()*1000)}.mp4"
+    tmpf = TMP / f"core2_sfxmix_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}.mp4"
     run(["ffmpeg", "-y", "-v", "error"] + inputs +
         ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]",
          "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", str(tmpf)])
-    tmpf.replace(Path(final))
+    shutil.move(str(tmpf), str(final))  # TMP与保存目录可能不同盘，replace会跨盘失败
 
 def _mix_music(final, music_pick, opts):
-    tmpf = TMP / f"core2_mus_{int(time.time()*1000)}.mp4"
+    tmpf = TMP / f"core2_mus_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}.mp4"
     vol = float(opts.get("bgvol") or 0.3); fgv = float(opts.get("fgvol") or 1)
     fd = float(probe(final).get("duration") or 0)
     fgf = f"[0:a]volume={fgv}" + (f",afade=t=in:st=0:d=1,afade=t=out:st={max(0,fd-1):.2f}:d=1" if opts.get("fg_fade") else "") + "[fg]"
@@ -1409,7 +1471,7 @@ def _mix_music(final, music_pick, opts):
     run(["ffmpeg", "-y", "-i", str(final), "-stream_loop", "-1", "-i", str(music_pick),
          "-filter_complex", f"{fgf};{bgf};[fg][bg]amix=inputs=2:duration=first[a]",
          "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-shortest", str(tmpf)])
-    tmpf.replace(Path(final))
+    shutil.move(str(tmpf), str(final))  # TMP与保存目录可能不同盘，replace会跨盘失败
 
 # ---------------- 成片自检（转写实际成片） ----------------
 def qc_output(path, opts, core_range=None, seq=None, cut_times=None):
@@ -1607,9 +1669,11 @@ def qc_cuts(path, cut_times, samples=None):
 
 # ---------------- 批量编排 ----------------
 def batch_mix2(items, opts):
+    _app._set_out(opts)
     rng = random.Random(int(opts.get("seed") or (time.time_ns() % 1000000007)) + 11)
     count = max(1, int(opts.get("output_count") or 1))
     lo = float(opts.get("total_min") or 0); hi = float(opts.get("total_max") or 0)
+    if lo and hi and lo > hi: lo, hi = hi, lo
     if opts.get("total_mode") not in (None, "", "range"):
         lo = hi = 0.0
     progress = opts.get("progress")
@@ -1635,6 +1699,8 @@ def batch_mix2(items, opts):
             list(ex.map(ensure_verified, _unverified))
         pool_main = [u for u in pool_main if u.source_kind != "rejected"]
         say(f"逐句核对完成：可用{len(pool_main)}句")
+        if not pool_main:
+            raise ValueError("素材句子逐句核对后全部不合格（切点含邻句或转写对不上），请换更清晰的口播素材")
         _save_pool_cache(all_units, pool_report, items, opts)
     audience = str(opts.get("audience") or "") or pool_report["audience"]
     intro_files = _app._dir_videos(opts.get("intro_dir")) if opts.get("intro_on") else []
@@ -1772,21 +1838,31 @@ def batch_mix2(items, opts):
                             seq.insert(max(1, len(seq) - info.get('tail_count', 2)), tu)
                             planned += tu.dur
                             notes.append("补救：TTS复述补时长（不条内复用）")
+            if not seq:
+                if best is not None:
+                    say(f"第{n+1}条重拼素材已耗尽，保留上一版成片")
+                    break
+                raise ValueError("素材池太小，组不出一条完整视频，请补充素材或降低目标时长")
             final = TMP / f"core2_try_{stamp}_{n+1:02d}_a{attempt}.mp4"
             attempt_files.append(final)
             _out, eff_durs = render_seq(seq, opts, final, intro=intro, outro=outro, rng=rng)
             if audio_files:
                 ap = rng.choice(audio_files) if opts.get("audio_random") else audio_files[n % len(audio_files)]
                 tmpf = TMP / f"core2_aud_{stamp}_{n}.mp4"
-                run(["ffmpeg", "-y", "-i", str(final), "-stream_loop", "-1", "-i", ap,
-                     "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-shortest", str(tmpf)])
-                tmpf.replace(final)
+                try:
+                    run(["ffmpeg", "-y", "-i", str(final), "-stream_loop", "-1", "-i", ap,
+                         "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-shortest", str(tmpf)])
+                    shutil.move(str(tmpf), str(final))
+                except Exception as e:
+                    notes.append(f"替换音频失败，保留原口播：{e}")
+                    say(f"警告：替换音频失败，保留原口播：{e}")
             elif music_files:
                 mp = rng.choice(music_files) if opts.get("music_random") else music_files[n % len(music_files)]
                 try:
                     _mix_music(final, mp, opts)
-                except Exception:
-                    pass
+                except Exception as e:
+                    notes.append(f"背景音乐混入失败，成片无背景音乐：{e}")
+                    say(f"警告：背景音乐混入失败：{e}")
             core_dur = sum(eff_durs) - (intro_dur if intro else 0) - (outro_dur if outro else 0)
             core_range = (intro_dur if intro else 0.0,
                           (intro_dur if intro else 0.0) + core_dur)
@@ -1823,10 +1899,13 @@ def batch_mix2(items, opts):
         _np, seq, info, qc, try_file, notes = best
         final = OUT / (f"{Path(items[0]['path']).stem}_{n+1:02d}.mp4"
                        if opts.get("name_mode") == "first" else f"{stamp}_mix_{n+1:02d}.mp4")
+        OUT.mkdir(parents=True, exist_ok=True)
         if final.exists():
             final = OUT / f"{final.stem}_{stamp}.mp4"
-        OUT.mkdir(parents=True, exist_ok=True)
-        Path(try_file).replace(final)
+            _dup = 2
+            while final.exists():
+                final = OUT / f"{final.stem}_{_dup}.mp4"; _dup += 1
+        shutil.move(str(try_file), str(final))
         for _af in attempt_files:
             try:
                 if Path(_af).exists():
