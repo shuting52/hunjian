@@ -1542,7 +1542,7 @@ class TutorialOverlay(QWidget):
         ("自动剪辑", "按亮起来的「简易混剪」，选你自己的影片，就会自己剪好。\n卡住了吗？看亮起来的地方，或按「我来示范」。"),
         ("选素材", "按亮起来的「选择文件夹导入」，把装着影片的文件夹选进来，素材会自动列好。"),
         ("开始工作", "素材和设置都好了，就按亮起来的「开始工作」，等它剪完，成片在输出文件夹里。"),
-        ("更新与卡密", "「检查更新」在右上角，有新版会在软件里下载安装；主界面下方能看到卡密到期时间和剩余天数。"),
+        ("更新与卡密", "「检查更新」在右上角，有新版会在软件里下载安装；窗口标题栏能看到卡密到期时间和剩余天数。"),
     ]
     def __init__(self, win):
         super().__init__(win)
@@ -2373,9 +2373,8 @@ class Main(QMainWindow):
         self._mascot_anim.finished.connect(_flip)
         self._mascot_anim.start()
         top.addWidget(mascot_box)
-        title = QLabel(f"AI可视化批量剪辑 v{APP_VERSION}　本地处理 · 素材不上传")
-        title.setObjectName("titleLabel")
-        top.addWidget(title); top.addStretch()
+        # 顶部标题文字已删（标题栏已有软件名+卡密到期），只留头像
+        top.addStretch()
         self.update_btn = QPushButton("检查更新")
         self.update_btn.clicked.connect(lambda: self.check_update(manual=True))
         top.addWidget(self.update_btn)
@@ -2503,15 +2502,11 @@ class Main(QMainWindow):
         go.clicked.connect(self.start_export); self.go_btn = go
         stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
         unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind); self.unbind_btn = unbindb
-        self.lic_label = QLabel(self._lic_text())
-        self.lic_label.setObjectName("licLabel")
-        self.lic_label.setWordWrap(True)  # 到期文字完整换行显示，不截断
-        self.lic_label.setAlignment(Qt.AlignCenter)
-        self.lic_label.setMinimumHeight(44)
+        # 卡密到期只在标题栏显示，主界面右下不再重复放到期标签
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
         self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn")
         self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
-        vb = QVBoxLayout(); vb.setSpacing(8); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label); vb.addWidget(self.renew_btn)
+        vb = QVBoxLayout(); vb.setSpacing(8); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.renew_btn)
         ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
@@ -2675,7 +2670,6 @@ class Main(QMainWindow):
             self._refresh_lic_label()
     def _refresh_lic_label(self):
         try:
-            self.lic_label.setText(self._lic_text())
             info = license_info_from_state(load_state())
             # 标题栏同步卡密到期提醒（每分钟随本函数刷新）；未激活只显示软件名
             base = f"AI可视化批量剪辑 v{APP_VERSION}"
@@ -2693,7 +2687,6 @@ class Main(QMainWindow):
             if self.windowTitle() != title:
                 self.setWindowTitle(title)
             level = expiry_level(info["remaining_seconds"], info["permanent"])
-            self.lic_label.setStyleSheet("color:#ffd98a;" if level in ("warn3", "day", "hour", "expired") else "")
             if level == "expired":
                 self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
             elif self._lic_locked and not self._lic_expired_now():
