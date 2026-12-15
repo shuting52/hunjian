@@ -1,14 +1,14 @@
 {
-  "latest_version": "5.105",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.105/ai-batch-editor-v5.105-setup.exe",
+  "latest_version": "5.106",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.106/ai-batch-editor-v5.106-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.105/ai-batch-editor-v5.105-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.105/ai-batch-editor-v5.105-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.105/ai-batch-editor-v5.105-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.106/ai-batch-editor-v5.106-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.106/ai-batch-editor-v5.106-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.106/ai-batch-editor-v5.106-setup.exe"
   ],
   "changelog": [
-    "下拉菜单液态玻璃：圆角24玻璃卡、条目44、选中tinted蓝、弹出250ms生长，与卡密统一"
+    "重排版：下拉/输入框封顶320/360不拉整行，设定拆五页签（知识包/扩充独立界面），背景渐变浅蓝；取消静默自动安装，下载完弹安装向导手动装，安装前自动清理旧版程序文件保留卡密素材"
   ],
   "force_update": false,
-  "min_supported_version": "5.104"
+  "min_supported_version": "5.105"
 }
