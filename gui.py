@@ -1,4 +1,5 @@
-import os, sys, traceback as _tb
+import os, sys, traceback
+_tb = traceback
 # 崩溃日志：pythonw 无控制台，启动/导入期异常默认静默闪退。
 # 必须在其他 import 之前装好钩子，导入错误也能写 crash.log 并弹窗。
 def _crash_log(exc_type, exc, tb):
@@ -17,6 +18,9 @@ import time, threading, zipfile, subprocess, shutil, hashlib
 import urllib.request, urllib.error
 from pathlib import Path
 import json
+# 程序目录：打包成 exe 时取 exe 所在目录，源码运行取 gui.py 所在目录。
+BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+ICON_PATH = BASE_DIR / "assets" / "app_icon.png"
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app as core

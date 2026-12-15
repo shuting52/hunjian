@@ -3146,7 +3146,7 @@ def op_updown_screen(items, opts):
     cmd += [str(out)]; run(cmd); return [str(out)]
 
 def op_spoken_edit(path, opts):
-    ranges = silence_ranges(path)
+    ranges = silence_intervals(path)
     if not ranges: raise ValueError("没有检测到停顿，这个素材不需要去停顿")
     info = probe(path); keeps = []; prev = 0.0
     for a, b in ranges:
