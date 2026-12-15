@@ -160,7 +160,7 @@ CARDS = [
 CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
 
 # ---------------- 科技版皮肤：深蓝科技背景 + 液态折射玻璃 v2（boli 参数） ----------------
-# 背景自绘深蓝科技渐变（#050B1E→#0A1F44→#0E3A6E）+网格线+对角光束+粒子节点连线
+# 背景自绘深蓝科技渐变（#050B1E→#0A1F44→#0E3A6E）+正交网格线+粒子点（无斜线）
 # +青/紫光晕（paint_glass_bg_rect），控件填充近零底色（alpha 10~30，无乳白磨砂），
 # 液态折射层见 LiquidRefractionOverlay（不动）。文字冰白 #EAF6FF / 浅青 #A9D6F5 /
 # 青色强调 #7FDCFF，深底可读。
@@ -306,9 +306,9 @@ def paint_glass_bg(widget, painter, t=0.0):
 _GLASS_BG_CACHE = {}
 
 def _render_glass_bg(w, h):
-    """科技版背景：深蓝渐变（#050B1E→#0A1F44→#0E3A6E）+网格线+对角光束
-    +粒子节点连线+青/紫光晕。纹样 alpha 克制，冰白/浅青字压在上面可读；
-    网格/光束/节点也给液态折射边缘提供可折射的内容。按尺寸缓存，resize 时只重渲染一次。
+    """科技版背景：深蓝渐变（#050B1E→#0A1F44→#0E3A6E）+正交网格线
+    +粒子点+青/紫光晕，无斜线/菱格纹。纹样 alpha 克制，冰白/浅青字压在上面可读；
+    网格/节点也给液态折射边缘提供可折射的内容。按尺寸缓存，resize 时只重渲染一次。
     粒子用固定种子生成，同一尺寸每次渲染一致，折射采样与背景严丝合缝。"""
     pm = QPixmap(w, h)
     pa = QPainter(pm)
@@ -347,50 +347,17 @@ def _render_glass_bg(w, h):
     while y < h:
         pa.drawLine(0, y, w, y)
         y += 170
-    # 对角光束：绕中心旋转 24° 的横向光带（两端渐隐）+ 青色芯线
-    pa.save()
-    pa.setClipRect(0, 0, w, h)
-    pa.translate(w / 2, h / 2)
-    pa.rotate(24)
-    diag = math.hypot(w, h)
-    for y_off, thick, color in [(-0.34, 110, QColor(56, 225, 255, 20)),
-                                (0.16, 150, QColor(139, 92, 246, 18)),
-                                (0.36, 54, QColor(56, 225, 255, 26))]:
-        beam = QLinearGradient(-diag / 2, 0, diag / 2, 0)
-        c0 = QColor(color); c0.setAlpha(0)
-        beam.setColorAt(0, c0)
-        beam.setColorAt(0.5, color)
-        beam.setColorAt(1, c0)
-        pa.fillRect(QRectF(-diag / 2, h * y_off - thick / 2, diag, thick), QBrush(beam))
-    for y_off, alpha in [(-0.34, 92), (0.36, 110)]:
-        core = QLinearGradient(-diag / 2, 0, diag / 2, 0)
-        core.setColorAt(0, QColor(127, 220, 255, 0))
-        core.setColorAt(0.5, QColor(127, 220, 255, alpha))
-        core.setColorAt(1, QColor(127, 220, 255, 0))
-        pa.setPen(QPen(QBrush(core), 1.6))
-        pa.drawLine(QPointF(-diag / 2, h * y_off), QPointF(diag / 2, h * y_off))
-    pa.restore()
+    # 无斜线纹样（用户不要斜杠/菱格）：只留渐变+正交网格+光晕+粒子点
     # 右上同心科技环（淡）
     pa.setBrush(Qt.NoBrush)
     for r_frac, alpha in [(0.16, 44), (0.24, 30), (0.33, 20)]:
         pa.setPen(QPen(QColor(96, 200, 255, alpha), 1.2))
         r = max(w, h) * r_frac
         pa.drawEllipse(QPointF(w * 0.94, h * 0.02), r, r)
-    # 粒子节点连线：固定种子撒点，近距连线，节点青/白/紫交替，少数带光晕
+    # 粒子点：固定种子撒点（不连线，无斜线），节点青/白/紫交替，少数带光晕
     rng = random.Random(61215)
     nodes = [(rng.random(), rng.random(), rng.random()) for _ in range(64)]
     pts = [(nx * w, ny * h, kind) for nx, ny, kind in nodes]
-    reach = max(w, h) * 0.17
-    for i in range(len(pts)):
-        x1, y1, _k1 = pts[i]
-        for j in range(i + 1, len(pts)):
-            x2, y2, _k2 = pts[j]
-            dist = math.hypot(x2 - x1, y2 - y1)
-            if dist < reach:
-                alpha = int(44 * (1 - dist / reach))
-                if alpha > 4:
-                    pa.setPen(QPen(QColor(96, 210, 255, alpha), 1))
-                    pa.drawLine(QPointF(x1, y1), QPointF(x2, y2))
     pa.setPen(Qt.NoPen)
     for idx, (px, py, kind) in enumerate(pts):
         if kind < 0.55:
@@ -787,7 +754,7 @@ def install_liquid_refraction(root, bg_painter):
 LiquidRefractionOverlay._TYPES = (QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QTextEdit, QPlainTextEdit, QTableWidget, QGroupBox, QFrame)
 
 class GlassWidget(QWidget):
-    """主窗口 central widget：自绘深蓝科技背景（渐变+网格+光束+粒子节点）+液态折射玻璃。"""
+    """主窗口 central widget：自绘深蓝科技背景（渐变+网格+粒子点，无斜线）+液态折射玻璃。"""
     def __init__(self, parent=None):
         super().__init__(parent)
         install_liquid_refraction(self, paint_glass_bg_rect)
@@ -2564,8 +2531,10 @@ class SettingsDialog(GlassDialog):
         if _mk:
             lay.addWidget(QLabel(f"当前卡密：{_mk}"))
         def add_btn(text, fn, parent_lay=None):
-            b = QPushButton(text); b.setMinimumHeight(42); b.clicked.connect(fn)
-            (parent_lay or lay).addWidget(b); return b
+            # 正常宽度居中，不再整行拉长
+            b = QPushButton(text); b.setFixedSize(280, 42); b.clicked.connect(fn)
+            row = QHBoxLayout(); row.addStretch(); row.addWidget(b); row.addStretch()
+            (parent_lay or lay).addLayout(row); return b
         add_btn("检查更新", lambda: (self.accept(), win.check_update(manual=True)))
         add_btn("设备解绑", lambda: (self.accept(), win.device_unbind()))
         add_btn("重看新手教学", lambda: (self.accept(), win.start_tutorial(force=True)))
@@ -2655,7 +2624,9 @@ class SettingsDialog(GlassDialog):
         add_btn("保存剪辑偏好", self._save_edit_prefs)
         add_btn("全部恢复预设", self._reset_edit_prefs)
         lay.addStretch()
-        close = QPushButton("关闭"); close.clicked.connect(self.accept); outer.addWidget(close)
+        close = QPushButton("关闭"); close.setFixedSize(280, 42); close.clicked.connect(self.accept)
+        _crow = QHBoxLayout(); _crow.addStretch(); _crow.addWidget(close); _crow.addStretch()
+        outer.addLayout(_crow)
 
     def _sync_mode(self):
         self.simple_btn.setChecked(self.win.ui_mode == "simple")
