@@ -1,14 +1,14 @@
 {
-  "latest_version": "5.102",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.102/ai-batch-editor-v5.102-setup.exe",
+  "latest_version": "5.103",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.103/ai-batch-editor-v5.103-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.102/ai-batch-editor-v5.102-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.102/ai-batch-editor-v5.102-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.102/ai-batch-editor-v5.102-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.103/ai-batch-editor-v5.103-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.103/ai-batch-editor-v5.103-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.103/ai-batch-editor-v5.103-setup.exe"
   ],
   "changelog": [
-    "界面换液态玻璃组件：胶囊按钮、主操作水滴按钮，科技深蓝主题"
+    "修复 findChildren 传 tuple 启动崩溃和自动更新没后续：辅助进程握手、装完验窗口自动打开、失败置顶弹窗并重开旧版"
   ],
   "force_update": false,
-  "min_supported_version": "5.101"
+  "min_supported_version": "5.102"
 }
