@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QPlainTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
     QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
-    QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget)
+    QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget, QSizePolicy)
 
 CARDS = [
     ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
@@ -478,6 +478,7 @@ class LiquidRefractionOverlay(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._sync)
         self._timer.start(200)
+        self._hooked_bars = set()
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.timeout.connect(self._render_layer)
@@ -486,9 +487,14 @@ class LiquidRefractionOverlay(QWidget):
             QTimer.singleShot(0, self._sync)
         return False
     def _targets(self):
+        """返回 [(控件矩形, 可见裁剪矩形)]，坐标均为 root 坐标。
+        关键修复：滚动区里被裁掉的卡片/参数控件，描边只能画在滚动视口内，
+        否则折射描边会溢出到下方区域与别的控件重叠（截图重叠根源）。
+        同时跳过 SpinBox/ComboBox/List 等内部子控件，避免双重描边错位。"""
         root = self.parent()
         out = []
         types = LiquidRefractionOverlay._TYPES
+        root_rect = QRectF(root.rect())
         for w in root.findChildren(QWidget):
             if w is self or not isinstance(w, types):
                 continue
@@ -496,15 +502,30 @@ class LiquidRefractionOverlay(QWidget):
                 continue
             if isinstance(w, QFrame) and w.objectName() != "glassCard":
                 continue
-            if not w.isVisible() or w.width() < 44 or w.height() < 24:
+            if not w.isVisibleTo(root) or w.width() < 44 or w.height() < 24:
                 continue
-            # 跳过下拉弹窗/菜单等独立窗口内的控件
             if w.window() is not root.window():
+                continue
+            # 内部子控件（QSpinBox 里的 QLineEdit 等）不单独描边
+            anc = w.parentWidget(); internal = False
+            while anc is not None and anc is not root:
+                if isinstance(anc, types) and not isinstance(anc, (QFrame, QGroupBox)):
+                    internal = True; break
+                anc = anc.parentWidget()
+            if internal:
                 continue
             pos = w.mapTo(root, QPoint(0, 0))
             rect = QRectF(pos.x(), pos.y(), w.width(), w.height())
-            if rect.intersects(QRectF(root.rect())):
-                out.append(rect)
+            # 与每一层祖先（滚动视口/堆叠页/面板）求交，得到真正可见区域
+            clip = rect.intersected(root_rect)
+            anc = w.parentWidget()
+            while anc is not None and anc is not root and not clip.isEmpty():
+                apos = anc.mapTo(root, QPoint(0, 0))
+                clip = clip.intersected(QRectF(apos.x(), apos.y(), anc.width(), anc.height()))
+                anc = anc.parentWidget()
+            if clip.isEmpty() or clip.width() < 20 or clip.height() < 12:
+                continue
+            out.append((rect, clip))
         return out
     def _sync(self):
         try:
@@ -514,9 +535,15 @@ class LiquidRefractionOverlay(QWidget):
             if self.geometry() != root.rect():
                 self.setGeometry(root.rect())
                 self._bg_cache = None
+            for area in root.findChildren(QScrollArea):
+                for bar in (area.verticalScrollBar(), area.horizontalScrollBar()):
+                    if id(bar) not in self._hooked_bars:
+                        self._hooked_bars.add(id(bar))
+                        bar.valueChanged.connect(lambda _v: QTimer.singleShot(0, self._sync))
             rects = self._targets()
             key = (self.width(), self.height(),
-                   tuple((r.x(), r.y(), r.width(), r.height()) for r in rects))
+                   tuple((r.x(), r.y(), r.width(), r.height(),
+                          c.x(), c.y(), c.width(), c.height()) for r, c in rects))
             if key != self._key:
                 self._key, self._rects = key, rects
                 self.raise_(); self.update()
@@ -619,14 +646,16 @@ class LiquidRefractionOverlay(QWidget):
                       copy=True)
         out = np.zeros((H * W, 4), dtype=np.uint8)
         weights = [np.array(row, dtype=np.float32) for row in _dispersion_weights()]
-        for rect in self._rects:
+        for rect, clip in self._rects:
             x0, y0 = int(round(rect.x())), int(round(rect.y()))
             w, h = int(round(rect.width())), int(round(rect.height()))
             if w < 8 or h < 8:
                 continue
             ys, xs, alpha, offs, strong = self._geometry(np, w, h, W)
             dx, dy = x0 + xs, y0 + ys
-            valid = (dx >= 0) & (dx < W) & (dy >= 0) & (dy < H)
+            valid = ((dx >= 0) & (dx < W) & (dy >= 0) & (dy < H)
+                     & (dx >= clip.x()) & (dx < clip.x() + clip.width())
+                     & (dy >= clip.y()) & (dy < clip.y() + clip.height()))
             if not valid.all():
                 ys, xs, alpha, strong = ys[valid], xs[valid], alpha[valid], strong[valid]
                 offs = [o[valid] for o in offs]
@@ -658,7 +687,7 @@ class LiquidRefractionOverlay(QWidget):
         pa.setRenderHint(QPainter.Antialiasing)
         bg = self._bg()
         rings = 14
-        for rect in self._rects:
+        for rect, clip in self._rects:
             radius = min(LIQUID_RADIUS, rect.height() / 2, rect.width() / 2)
             height = min(LIQUID_REFRACTION_H, min(rect.width(), rect.height()) / 2)
             disp_max = _liquid_disp_max(height)
@@ -690,7 +719,8 @@ class LiquidRefractionOverlay(QWidget):
                 disp = disp_max * cm
                 for (nx, ny), sector in sectors:
                     pa.save()
-                    pa.setClipPath(ring)
+                    pa.setClipRect(clip)
+                    pa.setClipPath(ring, Qt.IntersectClip)
                     pa.setClipPath(sector, Qt.IntersectClip)
                     pa.setOpacity(0.82 * cm ** 0.7)
                     pa.drawPixmap(QPointF(nx * disp, ny * disp), bg)
@@ -712,8 +742,9 @@ class LiquidRefractionOverlay(QWidget):
     def _paint_highlights(self, pa):
         """锐边高光：45° 渐变描边（左上 alpha0.8 起）+ 红/蓝错位 fringe + 底边内阴影。
         只描边不罩面，中心与文字保持清透。"""
-        for rect in self._rects:
+        for rect, clip in self._rects:
             radius = min(LIQUID_RADIUS, rect.height() / 2, rect.width() / 2)
+            pa.save(); pa.setClipRect(clip)
             # 色散 fringe：左上红边 / 右下蓝边，各错位 0.8px
             for color, off, tri in [
                     (QColor(255, 60, 70, 100), -0.8,
@@ -744,6 +775,7 @@ class LiquidRefractionOverlay(QWidget):
             pa.setPen(QPen(QColor(25, 60, 110, 46), 1.0)); pa.setBrush(Qt.NoBrush)
             pa.drawRoundedRect(rect.adjusted(2.2, 2.2, -2.2, -2.2),
                                max(radius - 2.2, 0), max(radius - 2.2, 0))
+            pa.restore()
             pa.restore()
 
 def install_liquid_refraction(root, bg_painter):
@@ -3481,7 +3513,7 @@ class Main(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"AI可视化批量剪辑 v{APP_VERSION}")
         self.setWindowIcon(app_icon())
-        self.resize(1400, 900)
+        self.resize(1400, 900); self.setMinimumSize(1020, 700)  # 窄窗不再挤压重叠
         self.items = []
         self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
         self.worker = None
@@ -3619,12 +3651,17 @@ class Main(QMainWindow):
             tabs.addWidget(b); self.cat_btns.append((cat, b))
         tabs.addStretch(); lay.addLayout(tabs)
         self.card_box = QWidget(); self.card_grid = QGridLayout(self.card_box)
+        self.card_grid.setSpacing(10); self.card_grid.setContentsMargins(4, 4, 4, 4)
+        for _col in range(4): self.card_grid.setColumnStretch(_col, 1)
+        self.card_box.setMinimumWidth(4 * 176 + 3 * 10 + 8)  # 窄窗横向滚动，卡片不被压扁重叠
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(self.card_box); sc.setMaximumHeight(300)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        sc.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.card_scroll = sc
         sc.viewport().setAutoFillBackground(False); sc.viewport().setStyleSheet("background: transparent;")
         lay.addWidget(sc)
         self.set_cat("all")
-        mid = QHBoxLayout()
+        mid = QHBoxLayout(); mid.setSpacing(12)
         left = QVBoxLayout()
         row = QHBoxLayout()
         self.folder_edit = QLineEdit(); self.folder_edit.setPlaceholderText("选好的素材文件夹会显示在这里")
@@ -3637,9 +3674,14 @@ class Main(QMainWindow):
         brow.addWidget(delb); brow.addWidget(clearb); brow.addStretch(); left.addLayout(brow)
         mid.addLayout(left, 2)
         right = QScrollArea(); right.setWidgetResizable(True); right.setMinimumWidth(430)
+        right.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        right.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         right.viewport().setAutoFillBackground(False); right.viewport().setStyleSheet("background: transparent;")
         self.right_panel = right
-        panel = QWidget(); form = QFormLayout(panel); form.setSpacing(8)
+        panel = QWidget(); panel.setMinimumWidth(440)
+        form = QFormLayout(panel); form.setSpacing(10)
+        form.setContentsMargins(6, 6, 6, 6)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         self.mode_combo = QComboBox()
         for label, val in [("批量混剪", "batch_mix"), ("批量分割", "split"), ("片段拼接", "concat"), ("多屏拼接", "grid")]: self.mode_combo.addItem(label, val)
         form.addRow("剪辑模式", self.mode_combo)
@@ -3657,9 +3699,11 @@ class Main(QMainWindow):
         form.addRow("片段选取", self.smart_dur)
         self.add_dirs = {}
         for key, label in [("intro", "加片头"), ("outro", "加片尾"), ("music", "加背景音乐"), ("audio", "替换音频")]:
-            c = QCheckBox(label); e = QLineEdit(); e.setPlaceholderText("选择目录")
-            b = QPushButton("选择目录"); b.clicked.connect(lambda _, ed=e: self.pick_dir(ed))
-            r = QHBoxLayout(); r.addWidget(c); r.addWidget(e); r.addWidget(b)
+            c = QCheckBox(label); c.setMinimumWidth(104)
+            e = QLineEdit(); e.setPlaceholderText("选择目录"); e.setMinimumWidth(130); e.setMinimumHeight(38)
+            b = QPushButton("选择目录"); b.setMinimumWidth(92); b.setMinimumHeight(38)
+            b.clicked.connect(lambda _, ed=e: self.pick_dir(ed))
+            r = QHBoxLayout(); r.setSpacing(8); r.addWidget(c); r.addWidget(e, 1); r.addWidget(b)
             form.addRow("", r); self.add_dirs[key] = (c, e)
         self.bgvol = QDoubleSpinBox(); self.bgvol.setRange(0, 2); self.bgvol.setSingleStep(0.1); self.bgvol.setValue(0.3)
         form.addRow("背景音量", self.bgvol)
@@ -3695,6 +3739,8 @@ class Main(QMainWindow):
         self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self.pick_file(self.srt_path))
         r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件", r)
         self.subtitle = QLineEdit(); form.addRow("字幕文字", self.subtitle)
+        for _w in panel.findChildren((QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPushButton)):
+            if _w.minimumHeight() < 38: _w.setMinimumHeight(38)
         right.setWidget(panel); mid.addWidget(right, 1)
         for _t in (QSpinBox, QDoubleSpinBox, QComboBox):
             for _w in panel.findChildren(_t):
@@ -3717,7 +3763,8 @@ class Main(QMainWindow):
         lay.addLayout(status_row)
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.setVisible(False); lay.addWidget(self.progress)
         bottom = QHBoxLayout()
-        self.logw = QTextEdit(); self.logw.setReadOnly(True); bottom.addWidget(self.logw, 2)
+        self.logw = QTextEdit(); self.logw.setReadOnly(True); self.logw.setMinimumHeight(96)
+        bottom.addWidget(self.logw, 2)
         go = QPushButton("开始工作"); go.setObjectName("goBtn")
         go.clicked.connect(self.start_export); self.go_btn = go
         stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
@@ -3726,8 +3773,11 @@ class Main(QMainWindow):
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
         self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn")
         self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
+        go.setMinimumHeight(64); stopb.setMinimumHeight(48)
+        unbindb.setMinimumHeight(40)
         vb = QVBoxLayout(); vb.setSpacing(8); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.renew_btn)
-        ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
+        ob2 = QPushButton("打开输出文件夹"); ob2.setMinimumHeight(40)
+        ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
         self.ui_mode = load_ui_mode()
@@ -3926,7 +3976,8 @@ class Main(QMainWindow):
             b = QPushButton(f"{name}\n{desc}")
             self.card_btns[name] = b
             b.setObjectName("cardBtn")
-            b.setMinimumHeight(64)
+            b.setMinimumSize(176, 68)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             b.clicked.connect(lambda _, k=kind, v=value, n=name: self.set_func(k, v, n))
             self.card_grid.addWidget(b, i // 4, i % 4)
     def set_func(self, kind, value, name):
