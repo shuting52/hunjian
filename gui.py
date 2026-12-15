@@ -37,14 +37,14 @@ def _log_swallowed(where, exc):
     except Exception:
         pass  # 日志本身写不了（目录只读等）不能反过来把软件带崩
 from PySide6.QtCore import Qt, QThread, Signal, QUrl, QEvent, QTimer, QPropertyAnimation, QEasingCurve, QPoint, QRect, QPointF, QRectF, QObject
-from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen,
+from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QImage, QPainter, QPainterPath, QColor, QPen,
     QShortcut, QKeySequence, QPalette, QLinearGradient, QRadialGradient, QFont, QBrush)
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
     QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
-    QTableWidget, QTableWidgetItem, QListWidgetItem)
+    QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget)
 
 CARDS = [
     ("视频多项处理", "针对单视频批量处理", "op", "multi_process", "mix"),
@@ -138,283 +138,611 @@ CARDS = [
     ("前后对比", "两条素材左右对比", "op", "compare_split", "pro"),
     ("倒放", "画面声音一起倒放", "op", "reverse_video", "pro"),
     ("旋转翻转", "旋转90镜像翻转", "op", "rotate_flip", "pro"),
+    ("爆款切片包", "长视频打分切短片配封面文案", "op", "viral_clips", "pro"),
+    ("静止画面剪除", "自动剪掉画面不动的片段", "op", "motion_cut", "pro"),
+    ("章节标记", "按镜头生成章节嵌入视频", "op", "chapters", "pro"),
+    ("导出工程清单", "EDL/FCPXML导入剪辑软件", "op", "timeline_export", "pro"),
+    ("画面示波器", "直方图矢量图波形监看", "op", "scopes", "pro"),
+    ("数据批量模板", "CSV/JSON每行生成一条视频", "op", "data_template", "pro"),
+    ("成片质检", "黑场静音响度一键检测", "op", "qc_report", "pro"),
+    ("预设预览图", "全部调色一图对比", "op", "preset_preview", "pro"),
+    ("表达式动画", "呼吸摇摆弹跳漂移运镜", "op", "expression_motion", "pro"),
+    ("羽化蒙版", "圆形圆角羽化边缘", "op", "mask_feather", "pro"),
+    ("跟踪马赛克", "马赛克跟随移动遮挡", "op", "track_mosaic", "pro"),
+    ("景深虚化", "中心清晰四周虚化", "op", "dof_blur", "pro"),
+    ("HDR转SDR", "HDR视频转普通色彩", "op", "hdr_sdr", "pro"),
+    ("音乐母带", "响度标准化防爆音", "op", "music_master", "pro"),
+    ("AI助手配置包", "导出指令给AI批量剪", "op", "agent_config", "pro"),
+    ("星光粒子", "画面叠加飘落星光", "op", "particles", "pro"),
     ("素材库", "查看已导入素材信息", "dialog", "mediabin", "pro"),
     ("快捷键", "查看全部快捷键", "dialog", "shortcuts", "pro"),
 ]
 CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "split"), ("配音与字幕", "sub"), ("图文与切片", "pic"), ("宫格与其他", "grid"), ("轻量辅助", "light"), ("专业剪辑", "pro")]
 
-# ---------------- 2027 新年皮肤（与卡密后台同款） ----------------
-# 深酒红→中国红渐变底（自绘：福字灯笼/梅花/烟花/金色火花/底部2027）；
-# 功能卡片/参数输入红底金字；主按钮红金渐变；全软件一致。
+# ---------------- 液态折射玻璃 v2 皮肤（boli 参数，蓝灰主调） ----------------
+# 效果对标卡密红金 v2 参考图（边缘折射/色散/锐边高光/中间清透），配色保留蓝灰主调
+# 但提高饱和与对比：背景自绘彩色渐变+斜纹+点阵（paint_glass_bg_rect），控件填充降到
+# 近零底色（alpha 10~26，无乳白磨砂），折射层见 LiquidRefractionOverlay。
+# 背景必须由 GlassWidget/GlassDialog 自绘（QSS 背景会被 central widget 盖住，旧版黑底根因）；
+# QSS 里的渐变只是弹窗/消息框等非自绘窗口的兜底。文字深蓝灰，与背景最暗端对比度约 4.7:1。
 SKIN_QSS = """
-* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #ffe9c4; }
+* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #16324f; }
 QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-    stop:0 #4a060e, stop:0.5 #800e1a, stop:1 #b01c22); }
+    stop:0 #e8f2fa, stop:0.34 #bcd6f2, stop:0.68 #8bb6e0, stop:1 #68a0d4); }
 QWidget { background: transparent; }
-QLabel { background: transparent; color: #ffe9c4; }
-QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #ffe9c4; background: rgba(74,6,14,205); border: 1px solid rgba(255,205,110,190); border-radius: 16px; padding: 8px 16px; }
-QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #ffd98a; }
-QLabel#statusDot { font-size: 16px; color: #e8b34b; }
-QLabel#licLabel { color: #ffe9c4; font-weight: bold; background: rgba(74,6,14,215);
-    border: 1px solid rgba(255,205,110,200); border-radius: 12px; padding: 6px 8px; }
+QLabel { background: transparent; color: #16324f; }
+QLabel#titleLabel { font-size: 22px; font-weight: bold; color: #102c4a; background: rgba(255,255,255,46); border: 1px solid rgba(255,255,255,210); border-radius: 16px; padding: 8px 16px; }
+QLabel#statusLabel { font-size: 15px; font-weight: bold; color: #0f4c96; }
+QLabel#statusDot { font-size: 16px; color: #1f6fc4; }
+QLabel#licLabel { color: #102c4a; font-weight: bold; background: rgba(255,255,255,52);
+    border: 1px solid rgba(255,255,255,215); border-radius: 12px; padding: 6px 8px; }
 QLabel#banner { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 rgba(232,69,44,235), stop:0.5 rgba(192,39,45,235), stop:1 rgba(143,18,32,240));
-    color: #ffe9c4; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
-    border: 1px solid rgba(255,217,138,235); }
-QFrame#glassCard { background: rgba(94,10,18,215); border: 1px solid rgba(255,205,110,230);
-    border-radius: 20px; }
-QPushButton { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #a31621, stop:0.55 #8f1220, stop:1 #6e0a16);
-    border: 1px solid rgba(255,205,110,235);
-    border-radius: 16px; padding: 6px 16px; font-weight: bold; color: #ffe9c4; }
-QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #c0272d, stop:0.55 #a31621, stop:1 #800e1a); border-color: #ffd98a; color: #fff3d6; }
-QPushButton:pressed { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #800e1a, stop:1 #54060f); color: #ffe9c4; }
-QPushButton:disabled { background: rgba(84,6,15,220); border-color: rgba(255,205,110,150); color: rgba(255,233,196,175); }
+    stop:0 rgba(46,124,214,235), stop:0.5 rgba(20,80,158,235), stop:1 rgba(16,58,120,240));
+    color: #ffffff; font-size: 30px; font-weight: bold; padding: 26px; border-radius: 22px;
+    border: 1px solid rgba(255,255,255,235); }
+QFrame#glassCard { background: rgba(255,255,255,12); border: 1px solid rgba(255,255,255,215);
+    border-radius: 24px; }
+QPushButton { background: rgba(255,255,255,14);
+    border: 1px solid rgba(255,255,255,215);
+    border-radius: 24px; padding: 6px 16px; font-weight: bold; color: #16324f; }
+QPushButton:hover { background: rgba(255,255,255,48); border-color: #ffffff; color: #102c4a; }
+QPushButton:pressed { background: rgba(160,198,238,150); color: #102c4a; }
+QPushButton:disabled { background: rgba(220,232,245,36); border-color: rgba(255,255,255,150); color: rgba(22,50,79,140); }
 QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); color: #ffe9c4;
-    border-color: rgba(255,217,138,245); }
+    stop:0 #3b8ae0, stop:0.5 #1f6fc4, stop:1 #14509e); color: #ffffff;
+    border-color: rgba(255,255,255,245); }
 QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
-QPushButton#cardBtn { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #a31621, stop:0.55 #8f1220, stop:1 #6e0a16);
-    border: 1px solid rgba(255,205,110,235);
-    border-radius: 20px; padding: 10px; font-size: 15px; font-weight: bold; color: #ffe9c4; }
-QPushButton#cardBtn:disabled { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #7a101c, stop:1 #54060f); border-color: rgba(255,205,110,160); color: rgba(255,233,196,205); }
-QPushButton#catBtn:disabled { background: rgba(84,6,15,220); color: rgba(255,233,196,175); }
-QPushButton#cardBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #c0272d, stop:0.55 #a31621, stop:1 #800e1a);
-    border: 1px solid #ffd98a; color: #fff3d6; }
-QPushButton#cardBtn:pressed { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #800e1a, stop:1 #54060f); color: #ffe9c4; }
-QPushButton#goBtn { font-size: 26px; padding: 18px; color: #ffe9c4; border-radius: 22px;
-    border: 1px solid rgba(255,217,138,245);
+QPushButton#cardBtn { background: rgba(255,255,255,12);
+    border: 1px solid rgba(255,255,255,220);
+    border-radius: 24px; padding: 10px; font-size: 15px; font-weight: bold; color: #16324f; }
+QPushButton#cardBtn:disabled { background: rgba(220,232,245,36); border-color: rgba(255,255,255,150); color: rgba(22,50,79,150); }
+QPushButton#catBtn:disabled { background: rgba(220,232,245,36); color: rgba(22,50,79,140); }
+QPushButton#cardBtn:hover { background: rgba(255,255,255,52);
+    border: 1px solid #ffffff; color: #102c4a; }
+QPushButton#cardBtn:pressed { background: rgba(160,198,238,160); color: #102c4a; }
+QPushButton#goBtn { font-size: 26px; padding: 18px; color: #ffffff; border-radius: 22px;
+    border: 1px solid rgba(255,255,255,245);
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); }
+    stop:0 #3b8ae0, stop:0.5 #1f6fc4, stop:1 #14509e); }
 QPushButton#goBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
-QPushButton#goBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
-QPushButton#stopBtn { font-size: 22px; padding: 12px; color: #ffd98a; border-radius: 20px;
-    border: 1px solid rgba(255,205,110,235);
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(94,10,18,235), stop:1 rgba(58,4,10,240)); }
-QPushButton#stopBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 rgba(122,16,26,240), stop:1 rgba(74,6,14,245)); }
-QPushButton#stopBtn:disabled { background: rgba(94,10,18,110); color: rgba(255,217,138,150); }
-QPushButton#loginBtn { color: #ffe9c4; padding: 8px 22px; border-radius: 16px;
-    border: 1px solid rgba(255,217,138,245);
+    stop:0 #4c9aea, stop:0.5 #2e7cd6, stop:1 #1a5cab); }
+QPushButton#goBtn:disabled { background: rgba(120,160,205,120); color: rgba(255,255,255,180); }
+QPushButton#stopBtn { font-size: 22px; padding: 12px; color: #0f4c96; border-radius: 20px;
+    border: 1px solid rgba(255,255,255,225);
+    background: rgba(255,255,255,44); }
+QPushButton#stopBtn:hover { background: rgba(255,255,255,90); }
+QPushButton#stopBtn:disabled { background: rgba(220,232,245,36); color: rgba(15,76,150,130); }
+QPushButton#loginBtn { color: #ffffff; padding: 8px 22px; border-radius: 16px;
+    border: 1px solid rgba(255,255,255,245);
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); }
+    stop:0 #3b8ae0, stop:0.5 #1f6fc4, stop:1 #14509e); }
 QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
-QPushButton#loginBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
+    stop:0 #4c9aea, stop:0.5 #2e7cd6, stop:1 #1a5cab); }
+QPushButton#loginBtn:disabled { background: rgba(120,160,205,120); color: rgba(255,255,255,180); }
 QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(94,10,18,235);
-    border: 1px solid rgba(255,205,110,240); border-radius: 14px; padding: 4px 12px; min-height: 26px;
-    color: #ffe9c4; selection-background-color: #c0272d; selection-color: #fff3d6; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(255,255,255,24);
+    border: 1px solid rgba(255,255,255,230); border-radius: 24px; padding: 4px 12px; min-height: 26px;
+    color: #16324f; selection-background-color: #2e7cd6; selection-color: #ffffff; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
-    background: rgba(122,16,26,245); border-color: #ffd98a; color: #fff3d6; }
+    background: rgba(255,255,255,238); border-color: #2e7cd6; color: #102c4a; }
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox::down-arrow { width: 0; height: 0; border-left: 6px solid transparent;
-    border-right: 6px solid transparent; border-top: 8px solid #ffd98a; }
-QComboBox QAbstractItemView { background: rgba(94,10,18,250); border: 1px solid rgba(232,179,75,240);
-    border-radius: 12px; color: #ffe9c4; selection-background-color: rgba(192,39,45,235);
-    selection-color: #fff3d6; outline: none; }
+    border-right: 6px solid transparent; border-top: 8px solid #0f4c96; }
+QComboBox QAbstractItemView { background: rgba(240,247,253,250); border: 1px solid rgba(140,180,225,240);
+    border-radius: 12px; color: #16324f; selection-background-color: rgba(46,124,214,235);
+    selection-color: #ffffff; outline: none; }
 QListWidget, QTextEdit, QPlainTextEdit, QTextBrowser, QTableWidget, QListView, QTreeView, QTableView {
-    background: rgba(94,10,18,238);
-    border: 1px solid rgba(255,205,110,235); border-radius: 18px; padding: 6px; color: #ffe9c4;
-    selection-background-color: #c0272d; selection-color: #fff3d6;
-    alternate-background-color: rgba(110,10,22,235); gridline-color: rgba(255,205,110,90); }
-QListWidget::item, QListView::item, QTreeView::item { border-radius: 10px; padding: 4px 8px; color: #ffe9c4; }
+    background: rgba(255,255,255,26);
+    border: 1px solid rgba(255,255,255,225); border-radius: 24px; padding: 6px; color: #16324f;
+    selection-background-color: #2e7cd6; selection-color: #ffffff;
+    alternate-background-color: rgba(225,238,250,84); gridline-color: rgba(90,140,195,120); }
+QListWidget::item, QListView::item, QTreeView::item { border-radius: 10px; padding: 4px 8px; color: #16324f; }
 QListWidget::item:hover, QListView::item:hover, QTreeView::item:hover, QTableWidget::item:hover {
-    background: rgba(163,22,33,220); color: #fff3d6; }
+    background: rgba(190,218,248,130); color: #102c4a; }
 QListWidget::item:selected, QListView::item:selected, QTreeView::item:selected, QTableWidget::item:selected {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #c0272d, stop:1 #8f1220); color: #fff3d6; }
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3b8ae0, stop:1 #14509e); color: #ffffff; }
 QHeaderView::section { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #c0272d, stop:1 #8f1220); border: none;
-    border-bottom: 1px solid rgba(255,205,110,200); padding: 6px; font-weight: bold; color: #ffe9c4; }
-QTabWidget::pane { background: rgba(94,10,18,140); border: 1px solid rgba(255,205,110,200);
-    border-radius: 18px; }
-QTabBar::tab { background: rgba(110,10,22,225); border: 1px solid rgba(255,205,110,220);
-    border-radius: 14px; padding: 6px 16px; margin-right: 6px; font-weight: bold; color: #ffe9c4; }
-QTabBar::tab:hover { background: rgba(163,22,33,235); color: #fff3d6; }
+    stop:0 #3b8ae0, stop:1 #14509e); border: none;
+    border-bottom: 1px solid rgba(255,255,255,220); padding: 6px; font-weight: bold; color: #ffffff; }
+QTabWidget::pane { background: rgba(255,255,255,12); border: 1px solid rgba(255,255,255,205);
+    border-radius: 24px; }
+QTabBar::tab { background: rgba(255,255,255,38); border: 1px solid rgba(255,255,255,210);
+    border-radius: 14px; padding: 6px 16px; margin-right: 6px; font-weight: bold; color: #16324f; }
+QTabBar::tab:hover { background: rgba(255,255,255,84); color: #102c4a; }
 QTabBar::tab:selected { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-    stop:0 #e8452c, stop:1 #8f1220); color: #ffe9c4; border-color: rgba(255,217,138,245); }
-QCheckBox, QRadioButton { background: transparent; spacing: 6px; color: #ffe9c4; }
+    stop:0 #3b8ae0, stop:1 #14509e); color: #ffffff; border-color: rgba(255,255,255,245); }
+QCheckBox, QRadioButton { background: transparent; spacing: 6px; color: #16324f; }
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
-    background: rgba(84,6,15,220); color: rgba(255,233,196,205); border-color: rgba(255,205,110,160); }
-QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: rgba(255,233,196,205); }
-QListWidget:disabled, QTextEdit:disabled, QPlainTextEdit:disabled, QTableWidget:disabled, QListView:disabled, QTreeView:disabled { background: rgba(84,6,15,225); color: rgba(255,233,196,175); }
+    background: rgba(220,232,245,40); color: rgba(22,50,79,160); border-color: rgba(255,255,255,160); }
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: rgba(22,50,79,160); }
+QListWidget:disabled, QTextEdit:disabled, QPlainTextEdit:disabled, QTableWidget:disabled, QListView:disabled, QTreeView:disabled { background: rgba(220,232,245,40); color: rgba(22,50,79,150); }
 QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
-QCheckBox::indicator { border: 1px solid rgba(255,205,110,235); border-radius: 6px; background: rgba(94,10,18,235); }
-QCheckBox::indicator:checked { background: #c0272d; border-color: #ffd98a; }
-QRadioButton::indicator { border: 1px solid rgba(255,205,110,235); border-radius: 10px; background: rgba(94,10,18,235); }
-QRadioButton::indicator:checked { background: #c0272d; border-color: #ffd98a; }
+QCheckBox::indicator { border: 1px solid rgba(90,140,195,235); border-radius: 6px; background: rgba(255,255,255,150); }
+QCheckBox::indicator:checked { background: #2e7cd6; border-color: #14509e; }
+QRadioButton::indicator { border: 1px solid rgba(90,140,195,235); border-radius: 10px; background: rgba(255,255,255,150); }
+QRadioButton::indicator:checked { background: #2e7cd6; border-color: #14509e; }
 QScrollArea { background: transparent; border: none; }
-QScrollBar:vertical { width: 12px; background: rgba(94,10,18,160); border-radius: 6px; }
-QScrollBar::handle:vertical { background: rgba(232,179,75,215); border-radius: 6px; min-height: 36px; }
-QScrollBar::handle:vertical:hover { background: rgba(255,205,110,245); }
+QScrollBar:vertical { width: 12px; background: rgba(255,255,255,52); border-radius: 6px; }
+QScrollBar::handle:vertical { background: rgba(110,165,225,215); border-radius: 6px; min-height: 36px; }
+QScrollBar::handle:vertical:hover { background: rgba(46,124,214,240); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar:horizontal { height: 12px; background: rgba(94,10,18,160); border-radius: 6px; }
-QScrollBar::handle:horizontal { background: rgba(232,179,75,215); border-radius: 6px; min-width: 36px; }
+QScrollBar:horizontal { height: 12px; background: rgba(255,255,255,52); border-radius: 6px; }
+QScrollBar::handle:horizontal { background: rgba(110,165,225,215); border-radius: 6px; min-width: 36px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QProgressBar { border: 1px solid rgba(255,205,110,235); border-radius: 12px; background: rgba(94,10,18,200);
-    height: 16px; text-align: center; color: #ffe9c4; font-weight: bold; }
+QProgressBar { border: 1px solid rgba(255,255,255,230); border-radius: 12px; background: rgba(255,255,255,64);
+    height: 16px; text-align: center; color: #102c4a; font-weight: bold; }
 QProgressBar::chunk { border-radius: 10px;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-    stop:0 #e8b34b, stop:0.5 #e8452c, stop:1 #c0272d); }
-QGroupBox { border: 1px solid rgba(255,205,110,220); border-radius: 18px; margin-top: 10px;
-    background: rgba(94,10,18,120); font-weight: bold; color: #ffe9c4; }
-QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #ffd98a; }
+    stop:0 #7fc4f0, stop:0.5 #2e7cd6, stop:1 #14509e); }
+QGroupBox { border: 1px solid rgba(255,255,255,210); border-radius: 24px; margin-top: 10px;
+    background: rgba(255,255,255,10); font-weight: bold; color: #16324f; }
+QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #0f4c96; }
 QMessageBox { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-    stop:0 #5e0a12, stop:0.55 #8f1220, stop:1 #c0272d); }
-QMessageBox QLabel { color: #ffe9c4; }
+    stop:0 #e8f2fa, stop:0.55 #bcd6f2, stop:1 #8bb6e0); }
+QMessageBox QLabel { color: #16324f; }
 QFileDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-    stop:0 #5e0a12, stop:0.55 #8f1220, stop:1 #c0272d); }
-QFileDialog QLabel, QFileDialog QCheckBox { color: #ffe9c4; }
-QFileDialog QListView, QFileDialog QTreeView { background: rgba(94,10,18,245); color: #ffe9c4;
-    border: 1px solid rgba(255,205,110,235); border-radius: 12px;
-    selection-background-color: #c0272d; selection-color: #fff3d6; }
-QToolTip { background: rgba(94,10,18,245); color: #ffe9c4; border: 1px solid rgba(255,205,110,230);
+    stop:0 #e8f2fa, stop:0.55 #bcd6f2, stop:1 #8bb6e0); }
+QFileDialog QLabel, QFileDialog QCheckBox { color: #16324f; }
+QFileDialog QListView, QFileDialog QTreeView { background: rgba(255,255,255,232); color: #16324f;
+    border: 1px solid rgba(255,255,255,240); border-radius: 12px;
+    selection-background-color: #2e7cd6; selection-color: #ffffff; }
+QToolTip { background: rgba(240,247,253,250); color: #16324f; border: 1px solid rgba(140,180,225,235);
     border-radius: 10px; padding: 4px 8px; }
+QMenu { background: rgba(240,247,253,252); color: #16324f; border: 1px solid rgba(140,180,225,235); border-radius: 12px; }
+QMenu::item:selected { background: #2e7cd6; color: #ffffff; }
 """
 
 
-def _draw_lantern(pa, cx, top, w, h, sway=0.0):
-    """红灯笼：金顶金底、竖骨、福字、流苏。"""
-    cx = cx + sway
-    pa.save()
-    pa.setPen(QPen(QColor(232, 179, 75), 2))
-    pa.drawLine(QPointF(cx, top - 26), QPointF(cx, top))
-    body = QRectF(cx - w / 2, top, w, h)
-    grad = QRadialGradient(body.center(), w * 0.72)
-    grad.setColorAt(0, QColor(240, 84, 52))
-    grad.setColorAt(0.65, QColor(205, 38, 40))
-    grad.setColorAt(1, QColor(150, 18, 28))
-    pa.setBrush(QBrush(grad))
-    pa.setPen(QPen(QColor(255, 205, 110, 200), 1.4))
-    pa.drawEllipse(body)
-    pa.setBrush(Qt.NoBrush)
-    pa.setPen(QPen(QColor(255, 190, 90, 130), 1.2))
-    for f in (-0.72, -0.42, 0.42, 0.72):
-        pa.drawEllipse(QRectF(cx - w / 2 * abs(f) - w * 0.14, top, w * (abs(f) + 0.28), h))
-    pa.setBrush(QBrush(QColor(232, 179, 75)))
-    pa.setPen(Qt.NoPen)
-    pa.drawRoundedRect(QRectF(cx - w * 0.2, top - 7, w * 0.4, 9), 3, 3)
-    pa.drawRoundedRect(QRectF(cx - w * 0.2, top + h - 2, w * 0.4, 9), 3, 3)
-    pa.setPen(QColor(255, 233, 196))
-    pa.setFont(QFont("Microsoft YaHei", max(13, int(w * 0.34)), QFont.Bold))
-    pa.drawText(body, Qt.AlignCenter, "福")
-    pa.setPen(QPen(QColor(232, 179, 75), 2))
-    for dx in (-10, -5, 0, 5, 10):
-        pa.drawLine(QPointF(cx + dx, top + h + 7), QPointF(cx + dx * 1.3, top + h + 34))
-    pa.restore()
-
-def _draw_plum(pa, x, y, scale, flip=1):
-    """梅花枝：深棕枝条 + 粉梅五瓣 + 金蕊。"""
-    pa.save()
-    pa.translate(x, y)
-    pa.scale(flip * scale, scale)
-    pa.setPen(QPen(QColor(74, 32, 22, 220), 5, Qt.SolidLine, Qt.RoundCap))
-    branch = QPainterPath(QPointF(0, 0))
-    branch.cubicTo(QPointF(60, -14), QPointF(120, -34), QPointF(185, -30))
-    pa.drawPath(branch)
-    pa.setPen(QPen(QColor(74, 32, 22, 200), 3, Qt.SolidLine, Qt.RoundCap))
-    twig = QPainterPath(QPointF(70, -18))
-    twig.cubicTo(QPointF(95, -44), QPointF(115, -58), QPointF(140, -64))
-    pa.drawPath(twig)
-    rng = random.Random(2027)
-    spots = [(28, -8), (62, -20), (96, -28), (128, -32), (162, -30), (104, -50), (136, -62), (46, -2)]
-    for fx, fy in spots:
-        r = rng.uniform(9, 14)
-        for i in range(5):
-            a = math.radians(i * 72 - 90)
-            petal = QPointF(fx + math.cos(a) * r * 0.62, fy + math.sin(a) * r * 0.62)
-            pa.setBrush(QBrush(QColor(255, 168, 188, 235)))
-            pa.setPen(QPen(QColor(220, 90, 120, 160), 1))
-            pa.drawEllipse(petal, r * 0.58, r * 0.58)
-        pa.setBrush(QBrush(QColor(255, 214, 110)))
-        pa.setPen(Qt.NoPen)
-        pa.drawEllipse(QPointF(fx, fy), 3.2, 3.2)
-    pa.restore()
-
-def _draw_firework(pa, cx, cy, r, color, alpha=170):
-    pa.save()
-    for i in range(18):
-        a = math.radians(i * 20)
-        c = QColor(color)
-        c.setAlpha(alpha)
-        pa.setPen(QPen(c, 2, Qt.SolidLine, Qt.RoundCap))
-        pa.drawLine(QPointF(cx + math.cos(a) * r * 0.35, cy + math.sin(a) * r * 0.35),
-                    QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r))
-        pa.setBrush(QBrush(c)); pa.setPen(Qt.NoPen)
-        pa.drawEllipse(QPointF(cx + math.cos(a) * r, cy + math.sin(a) * r), 2.6, 2.6)
-    pa.restore()
-
-def paint_newyear(pa, rect, t=0.0):
-    """2027 新年背景：深酒红→中国红渐变 + 灯笼 + 梅花 + 烟花 + 金色火花 + 底部 2027。"""
-    w, h = rect.width(), rect.height()
-    grad = QLinearGradient(0, 0, w, h)
-    grad.setColorAt(0, QColor(74, 6, 14))
-    grad.setColorAt(0.5, QColor(128, 14, 26))
-    grad.setColorAt(1, QColor(176, 28, 34))
-    pa.fillRect(rect, QBrush(grad))
-    glow = QRadialGradient(w * 0.5, h * 0.32, max(w, h) * 0.62)
-    glow.setColorAt(0, QColor(255, 170, 80, 52))
-    glow.setColorAt(1, QColor(255, 170, 80, 0))
-    pa.fillRect(rect, QBrush(glow))
-    rng = random.Random(20270101)
-    for _ in range(90):  # 金色火花
-        x, y = rng.uniform(0, w), rng.uniform(0, h)
-        r = rng.uniform(0.8, 2.6)
-        tw = 0.55 + 0.45 * math.sin(t * 2.2 + x * 0.05)
-        pa.setBrush(QBrush(QColor(255, 214, 110, int(150 * tw))))
-        pa.setPen(Qt.NoPen)
-        pa.drawEllipse(QPointF(x, y), r, r)
-    _draw_firework(pa, w * 0.86, h * 0.2, 62, QColor(255, 205, 110), 150)
-    _draw_firework(pa, w * 0.68, h * 0.12, 40, QColor(255, 168, 188), 130)
-    _draw_firework(pa, w * 0.14, h * 0.78, 48, QColor(255, 205, 110), 110)
-    sway = math.sin(t * 1.4) * 4
-    # 灯笼只挂极边角小号，避开顶部标题/头像/右上按钮区（曾压住标题）
-    if w >= 760:
-        _draw_lantern(pa, 30, 30, 44, 38, sway * 0.6)
-        _draw_lantern(pa, w - 30, 30, 44, 38, -sway * 0.6)
-    _draw_plum(pa, -6, h - 26, 1.0, flip=1)
-    _draw_plum(pa, w + 6, 150, 0.8, flip=-1)  # 右上梅花下移，避开按钮区
-    pa.save()
-    pa.setPen(QColor(255, 205, 110, 46))
-    pa.setFont(QFont("Microsoft YaHei", 92, QFont.Bold))
-    pa.drawText(QRectF(0, h - 128, w, 118), Qt.AlignHCenter | Qt.AlignBottom, "2027")
-    pa.restore()
-
 def paint_glass_bg(widget, painter, t=0.0):
-    """2027 新年背景自绘（与卡密后台同款）。QSS 背景在 Windows 上会被 central widget 盖住，
-    故背景必须由控件自己 paintEvent 画；t 驱动灯笼轻摆+火花闪烁。"""
-    painter.setRenderHint(QPainter.Antialiasing)
-    paint_newyear(painter, widget.rect(), t)
+    paint_glass_bg_rect(painter, widget.rect())
+
+_GLASS_BG_CACHE = {}
+
+def _render_glass_bg(w, h):
+    """彩色渐变+斜纹+点阵背景（蓝灰主调，提高饱和对比，让边缘折射有东西可折）。
+    青/紫光晕+右下暖金光晕呼应卡密红金 v2，但不改蓝灰主调；纹样 alpha 克制，
+    深蓝灰字压在上面仍可读。按尺寸缓存，resize 时只重渲染一次。"""
+    pm = QPixmap(w, h)
+    pa = QPainter(pm)
+    pa.setRenderHint(QPainter.Antialiasing)
+    grad = QLinearGradient(0, 0, w, h)
+    grad.setColorAt(0, QColor(232, 242, 250))
+    grad.setColorAt(0.34, QColor(188, 214, 242))
+    grad.setColorAt(0.68, QColor(139, 182, 224))
+    grad.setColorAt(1, QColor(104, 160, 212))
+    pa.fillRect(0, 0, w, h, QBrush(grad))
+    # 彩色光晕：青（左上）/紫（右上）/暖金（右下，红金款呼应）/粉（中上）
+    for cx, cy, r, color in [(0.12, 0.08, 0.55, QColor(90, 200, 235, 64)),
+                             (0.88, 0.16, 0.5, QColor(150, 120, 235, 46)),
+                             (0.94, 0.98, 0.62, QColor(245, 150, 70, 52)),
+                             (0.55, 0.0, 0.42, QColor(240, 110, 160, 30))]:
+        glow = QRadialGradient(w * cx, h * cy, max(w, h) * r)
+        glow.setColorAt(0, color)
+        c0 = QColor(color); c0.setAlpha(0)
+        glow.setColorAt(1, c0)
+        pa.fillRect(0, 0, w, h, QBrush(glow))
+    # 45° 斜纹（亮宽纹）+ 反向细纹（暗），折射时在控件边缘被弯折/压缩
+    pa.save()
+    pa.setClipRect(0, 0, w, h)
+    pa.setPen(QPen(QColor(255, 255, 255, 34), 9))
+    x = -h
+    while x < w:
+        pa.drawLine(x, 0, x + h, h)
+        x += 64
+    pa.setPen(QPen(QColor(30, 70, 120, 26), 3))
+    x = 32
+    while x < w + h:
+        pa.drawLine(x, 0, x - h, h)
+        x += 64
+    pa.restore()
+    # 点阵
+    pa.setPen(Qt.NoPen)
+    pa.setBrush(QColor(255, 255, 255, 58))
+    yy = 17
+    while yy < h:
+        xx = 17
+        while xx < w:
+            pa.drawEllipse(QPointF(xx, yy), 2.0, 2.0)
+            xx += 34
+        yy += 34
+    # 四角轻压暗，衬托玻璃锐边
+    vig = QRadialGradient(w / 2, h / 2, max(w, h) * 0.78)
+    vig.setColorAt(0, QColor(20, 50, 95, 0))
+    vig.setColorAt(1, QColor(20, 50, 95, 38))
+    pa.fillRect(0, 0, w, h, QBrush(vig))
+    pa.end()
+    return pm
+
+def paint_glass_bg_rect(painter, rect):
+    """蓝灰液态玻璃背景自绘。QSS 背景在 Windows 上会被 central widget 盖住
+    （旧版黑底根因），故背景必须由控件自己 paintEvent 画；折射层采样同一张图。"""
+    w, h = int(rect.width()), int(rect.height())
+    if w <= 0 or h <= 0:
+        return
+    pm = _GLASS_BG_CACHE.get((w, h))
+    if pm is None:
+        if len(_GLASS_BG_CACHE) >= 6:
+            _GLASS_BG_CACHE.clear()
+        pm = _render_glass_bg(w, h)
+        _GLASS_BG_CACHE[(w, h)] = pm
+    painter.drawPixmap(QRectF(rect), pm, QRectF(pm.rect()))
+
+
+# ---------------- 液态折射玻璃 v2（SDF + circleMap 法线位移 + 7 波段色散） ----------------
+# boli 参数：圆角24、折射高33.6、折射强67.2、色散开、45°高光 alpha0.8、模糊0、
+# vibrancy 饱和1.5、零/极低底色（控件填充见 SKIN_QSS，alpha 10~26）。
+# Qt/QSS 没有真折射：把本窗口背景渲染成图，对每个控件按圆角矩形 SDF 求深度与
+# 外法线，边缘 33.6px 带内用 circleMap 剖面做向内位移采样（凸透镜边缘把背景
+# 压缩进边缘带），中心深度>=折射高处位移为 0、完全清透，不盖文字。
+# 折射强 67.2 是 boli 着色器单位，Qt 像素位移按 0.34 映射（最大约 22.8px）；
+# 字面 67px 位移会把边缘纹样与邻近文字一起抹开。模糊 0：采样不做模糊。
+LIQUID_RADIUS = 24.0
+LIQUID_REFRACTION_H = 33.6
+LIQUID_STRENGTH = 67.2
+LIQUID_HIGHLIGHT = 0.80
+LIQUID_BLUR = 0
+LIQUID_VIBRANCY = 1.5
+LIQUID_DISPERSION_BANDS = 7
+LIQUID_DISP_SCALE = 0.34
+
+def _circle_map(x):
+    """boli/Backdrop 剖面：x∈[0,1]，边缘 x=1 时为 1、带内侧 x=0 时为 0，近边缘陡。"""
+    x = max(0.0, min(1.0, x))
+    return 1.0 - math.sqrt(1.0 - x * x)
+
+def _liquid_profile(depth, height):
+    """深度 depth（距边缘向内 px）处的折射强度 0~1；中心区（depth>=height）为 0。"""
+    if depth < 0 or depth >= height or height <= 0:
+        return 0.0
+    return _circle_map(1.0 - depth / height)
+
+def _liquid_disp_max(height):
+    """该折射高下的最大位移 px（小控件折射高被压低时位移同比缩小）。"""
+    return LIQUID_STRENGTH * LIQUID_DISP_SCALE * height / LIQUID_REFRACTION_H
+
+def _dispersion_scales():
+    """7 波段位移倍率：红端采样更深、蓝端更浅，边缘出现彩色错位。"""
+    return tuple(1.0 + (i - 3) * 0.055 for i in range(LIQUID_DISPERSION_BANDS))
+
+def _dispersion_weights():
+    """7 波段光谱权重（每波段 B,G,R 三通道，列归一化）：红峰在波段0、绿在3、蓝在6。"""
+    rows = []
+    for i in range(LIQUID_DISPERSION_BANDS):
+        pos = i / (LIQUID_DISPERSION_BANDS - 1)
+        rows.append([math.exp(-((pos - 1.0) ** 2) / 0.08),
+                     math.exp(-((pos - 0.5) ** 2) / 0.08),
+                     math.exp(-(pos ** 2) / 0.08)])
+    for c in range(3):
+        total = sum(r[c] for r in rows)
+        for r in rows:
+            r[c] /= total
+    return rows
+
+class LiquidRefractionOverlay(QWidget):
+    """透明叠层：不挡鼠标、不改布局功能，只给现有控件加折射/色散/锐边高光。
+    折射层整图缓存：控件位置/尺寸变化（滚动/resize）后防抖 240ms 再重渲染，
+    期间只画锐边高光，避免滚动时逐帧逐像素采样卡顿。numpy 可用时走向量化
+    SDF+7 波段采样（打包环境带 faster-whisper，含 numpy）；缺失时回退 Qt
+    同心环带扇区采样（同一 SDF/circleMap 剖面量化，色散只剩边缘彩 fringe）。"""
+    _TYPES = ()
+    _geo_cache = {}
+    _np = None
+    _np_tried = False
+    def __init__(self, parent, bg_painter):
+        super().__init__(parent)
+        self._bg_painter = bg_painter
+        self._bg_cache = None
+        self._bg_size = None
+        self._rects = []
+        self._key = None
+        self._layer = None
+        self._layer_key = None
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setStyleSheet("background: transparent; border: none;")
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+        self.show(); self.raise_()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._sync)
+        self._timer.start(200)
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.timeout.connect(self._render_layer)
+    def eventFilter(self, obj, event):
+        if obj is self.parent() and event.type() in (QEvent.Resize, QEvent.Show, QEvent.ChildAdded, QEvent.LayoutRequest):
+            QTimer.singleShot(0, self._sync)
+        return False
+    def _targets(self):
+        root = self.parent()
+        out = []
+        types = LiquidRefractionOverlay._TYPES
+        for w in root.findChildren(QWidget):
+            if w is self or not isinstance(w, types):
+                continue
+            if w.objectName() in ("closeBtn", "minBtn", "maxBtn"):
+                continue
+            if isinstance(w, QFrame) and w.objectName() != "glassCard":
+                continue
+            if not w.isVisible() or w.width() < 44 or w.height() < 24:
+                continue
+            # 跳过下拉弹窗/菜单等独立窗口内的控件
+            if w.window() is not root.window():
+                continue
+            pos = w.mapTo(root, QPoint(0, 0))
+            rect = QRectF(pos.x(), pos.y(), w.width(), w.height())
+            if rect.intersects(QRectF(root.rect())):
+                out.append(rect)
+        return out
+    def _sync(self):
+        try:
+            root = self.parent()
+            if root is None:
+                return
+            if self.geometry() != root.rect():
+                self.setGeometry(root.rect())
+                self._bg_cache = None
+            rects = self._targets()
+            key = (self.width(), self.height(),
+                   tuple((r.x(), r.y(), r.width(), r.height()) for r in rects))
+            if key != self._key:
+                self._key, self._rects = key, rects
+                self.raise_(); self.update()
+                if self._layer is None:
+                    self._render_layer()
+                else:
+                    self._debounce.start(240)
+        except Exception:
+            pass
+    def _bg(self):
+        if self._bg_cache is None or self._bg_size != self.size():
+            pm = QPixmap(self.size())
+            pm.fill(Qt.transparent)
+            pa = QPainter(pm)
+            pa.setRenderHint(QPainter.Antialiasing)
+            self._bg_painter(pa, self.rect())
+            pa.end()
+            self._bg_cache, self._bg_size = pm, self.size()
+        return self._bg_cache
+    @classmethod
+    def _numpy(cls):
+        if not cls._np_tried:
+            cls._np_tried = True
+            try:
+                import numpy
+                cls._np = numpy
+            except Exception:
+                cls._np = None
+        return cls._np
+    @classmethod
+    def _geometry(cls, np, w, h, stride):
+        """控件尺寸 -> 边缘带像素的 SDF 深度/法线位移/alpha/7 波段采样偏移（缓存）。"""
+        key = (w, h, stride)
+        geo = cls._geo_cache.get(key)
+        if geo is not None:
+            return geo
+        if len(cls._geo_cache) >= 64:
+            cls._geo_cache.clear()
+        radius = min(LIQUID_RADIUS, w / 2, h / 2)
+        height = min(LIQUID_REFRACTION_H, min(w, h) / 2)
+        disp_max = _liquid_disp_max(height)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx, cy = (w - 1) / 2, (h - 1) / 2
+        qx = np.abs(xx - cx) - (w / 2 - radius)
+        qy = np.abs(yy - cy) - (h / 2 - radius)
+        sdf = (np.hypot(np.maximum(qx, 0), np.maximum(qy, 0))
+               + np.minimum(np.maximum(qx, qy), 0) - radius)
+        depth = -sdf
+        mask = (depth >= 0) & (depth < height)
+        ys, xs = np.nonzero(mask)
+        qxm, qym = qx[mask], qy[mask]
+        sx = np.sign(xs - cx); sy = np.sign(ys - cy)
+        sx[sx == 0] = 1; sy[sy == 0] = 1
+        # 外法线：直边取轴向，圆角区取径向（SDF 梯度）
+        nx = np.where(qxm > qym, sx, 0).astype(np.float32)
+        ny = np.where(qxm > qym, 0, sy).astype(np.float32)
+        corner = (qxm > 0) & (qym > 0)
+        ln = np.hypot(np.maximum(qxm, 0), np.maximum(qym, 0))
+        ln[ln == 0] = 1
+        nx = np.where(corner, sx * np.maximum(qxm, 0) / ln, nx)
+        ny = np.where(corner, sy * np.maximum(qym, 0) / ln, ny)
+        t = np.clip(1 - depth[mask] / height, 0, 1)
+        cm = 1 - np.sqrt(1 - t * t)          # circleMap 剖面
+        disp = disp_max * cm
+        alpha = (255 * 0.82 * np.power(cm, 0.7)).astype(np.uint8)
+        keep = alpha >= 6
+        ys, xs, nx, ny, disp, alpha = ys[keep], xs[keep], nx[keep], ny[keep], disp[keep], alpha[keep]
+        offs = []
+        for scale in _dispersion_scales():
+            # 向内采样：sample = p - normal * disp * scale（凸透镜边缘压缩背景）
+            offs.append((np.rint(-ny * disp * scale).astype(np.int32) * stride
+                         + np.rint(-nx * disp * scale).astype(np.int32)))
+        geo = (ys.astype(np.int32), xs.astype(np.int32), alpha, offs, disp > 2.5)
+        cls._geo_cache[key] = geo
+        return geo
+    def _render_layer(self):
+        try:
+            if self._key is None or self._layer_key == self._key:
+                return
+            if self.width() <= 0 or self.height() <= 0:
+                return
+            np = self._numpy()
+            layer = None
+            if np is not None:
+                try:
+                    layer = self._render_layer_numpy(np)
+                except Exception:
+                    layer = None
+            if layer is None:
+                layer = self._render_layer_qt()
+            self._layer, self._layer_key = layer, self._key
+            self.raise_(); self.update()
+        except Exception:
+            pass
+    def _render_layer_numpy(self, np):
+        W, H = self.width(), self.height()
+        bg_img = self._bg().toImage().convertToFormat(QImage.Format_ARGB32)
+        raw = np.frombuffer(bg_img.bits(), dtype=np.uint8)
+        bg = np.array(raw.reshape(H, bg_img.bytesPerLine())[:, :W * 4].reshape(H * W, 4),
+                      copy=True)
+        out = np.zeros((H * W, 4), dtype=np.uint8)
+        weights = [np.array(row, dtype=np.float32) for row in _dispersion_weights()]
+        for rect in self._rects:
+            x0, y0 = int(round(rect.x())), int(round(rect.y()))
+            w, h = int(round(rect.width())), int(round(rect.height()))
+            if w < 8 or h < 8:
+                continue
+            ys, xs, alpha, offs, strong = self._geometry(np, w, h, W)
+            dx, dy = x0 + xs, y0 + ys
+            valid = (dx >= 0) & (dx < W) & (dy >= 0) & (dy < H)
+            if not valid.all():
+                ys, xs, alpha, strong = ys[valid], xs[valid], alpha[valid], strong[valid]
+                offs = [o[valid] for o in offs]
+                dx, dy = dx[valid], dy[valid]
+            if len(dx) == 0:
+                continue
+            base = dy * W + dx
+            # 中心波段为默认采样；位移足够大处才做 7 波段色散错位合成
+            acc = bg[np.clip(base + offs[3], 0, H * W - 1), :3].astype(np.float32)
+            if strong.any():
+                b = base[strong]
+                mixed = np.zeros((int(strong.sum()), 3), dtype=np.float32)
+                for i in range(LIQUID_DISPERSION_BANDS):
+                    mixed += bg[np.clip(b + offs[i][strong], 0, H * W - 1), :3].astype(np.float32) * weights[i]
+                acc[strong] = mixed
+            # vibrancy 饱和 1.5（BGRA 通道序，灰度权重按 B/G/R 对应）
+            gray = (acc[:, 0] * 0.114 + acc[:, 1] * 0.587 + acc[:, 2] * 0.299)[:, None]
+            acc = np.clip(gray + (acc - gray) * LIQUID_VIBRANCY, 0, 255)
+            out[base, :3] = acc.astype(np.uint8)
+            out[base, 3] = alpha
+        img = QImage(out.tobytes(), W, H, W * 4, QImage.Format_ARGB32)
+        return QPixmap.fromImage(img.copy())
+    def _render_layer_qt(self):
+        """无 numpy 回退：同一 SDF/circleMap 剖面量化成 14 个同心环带，
+        每环按上/下/左/右扇区法线方向平移采样背景图。"""
+        pm = QPixmap(self.size())
+        pm.fill(Qt.transparent)
+        pa = QPainter(pm)
+        pa.setRenderHint(QPainter.Antialiasing)
+        bg = self._bg()
+        rings = 14
+        for rect in self._rects:
+            radius = min(LIQUID_RADIUS, rect.height() / 2, rect.width() / 2)
+            height = min(LIQUID_REFRACTION_H, min(rect.width(), rect.height()) / 2)
+            disp_max = _liquid_disp_max(height)
+            center = rect.center()
+            sectors = []
+            for n, p1, p2 in [((0, -1), rect.topLeft(), rect.topRight()),
+                              ((1, 0), rect.topRight(), rect.bottomRight()),
+                              ((0, 1), rect.bottomRight(), rect.bottomLeft()),
+                              ((-1, 0), rect.bottomLeft(), rect.topLeft())]:
+                path = QPainterPath()
+                path.moveTo(center); path.lineTo(p1); path.lineTo(p2); path.closeSubpath()
+                sectors.append((n, path))
+            for k in range(rings):
+                d0 = height * k / rings
+                d1 = height * (k + 1) / rings
+                cm = _liquid_profile((d0 + d1) / 2, height)
+                if cm <= 0:
+                    continue
+                outer = QPainterPath()
+                outer.addRoundedRect(rect.adjusted(d0, d0, -d0, -d0),
+                                     max(radius - d0, 0), max(radius - d0, 0))
+                inner_rect = rect.adjusted(d1, d1, -d1, -d1)
+                if inner_rect.width() > 0 and inner_rect.height() > 0:
+                    inner = QPainterPath()
+                    inner.addRoundedRect(inner_rect, max(radius - d1, 0), max(radius - d1, 0))
+                    ring = outer.subtracted(inner)
+                else:
+                    ring = outer
+                disp = disp_max * cm
+                for (nx, ny), sector in sectors:
+                    pa.save()
+                    pa.setClipPath(ring)
+                    pa.setClipPath(sector, Qt.IntersectClip)
+                    pa.setOpacity(0.82 * cm ** 0.7)
+                    pa.drawPixmap(QPointF(nx * disp, ny * disp), bg)
+                    pa.restore()
+        pa.end()
+        return pm
+    def paintEvent(self, _event):
+        try:
+            if self._key is None:
+                self._sync()
+            pa = QPainter(self)
+            pa.setRenderHint(QPainter.Antialiasing)
+            if self._layer is not None and self._layer_key == self._key:
+                pa.drawPixmap(0, 0, self._layer)
+            self._paint_highlights(pa)
+            pa.end()
+        except Exception:
+            pass
+    def _paint_highlights(self, pa):
+        """锐边高光：45° 渐变描边（左上 alpha0.8 起）+ 红/蓝错位 fringe + 底边内阴影。
+        只描边不罩面，中心与文字保持清透。"""
+        for rect in self._rects:
+            radius = min(LIQUID_RADIUS, rect.height() / 2, rect.width() / 2)
+            # 色散 fringe：左上红边 / 右下蓝边，各错位 0.8px
+            for color, off, tri in [
+                    (QColor(255, 60, 70, 100), -0.8,
+                     [QPointF(rect.x() - 2, rect.y() - 2), QPointF(rect.right() + 2, rect.y() - 2),
+                      QPointF(rect.x() - 2, rect.bottom() + 2)]),
+                    (QColor(50, 130, 255, 100), 0.8,
+                     [QPointF(rect.right() + 2, rect.bottom() + 2), QPointF(rect.x() - 2, rect.bottom() + 2),
+                      QPointF(rect.right() + 2, rect.y() - 2)])]:
+                clip = QPainterPath()
+                clip.moveTo(tri[0]); clip.lineTo(tri[1]); clip.lineTo(tri[2]); clip.closeSubpath()
+                pa.save()
+                pa.setClipPath(clip)
+                pa.setPen(QPen(color, 1.1)); pa.setBrush(Qt.NoBrush)
+                pa.drawRoundedRect(rect.translated(off, off), radius, radius)
+                pa.restore()
+            # 45° 锐边高光描边
+            grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            grad.setColorAt(0, QColor(255, 255, 255, int(255 * LIQUID_HIGHLIGHT)))
+            grad.setColorAt(0.28, QColor(255, 255, 255, 92))
+            grad.setColorAt(0.55, QColor(255, 255, 255, 30))
+            grad.setColorAt(1, QColor(255, 255, 255, 118))
+            pa.setPen(QPen(QBrush(grad), 1.5)); pa.setBrush(Qt.NoBrush)
+            pa.drawRoundedRect(rect.adjusted(0.75, 0.75, -0.75, -0.75),
+                               max(radius - 0.75, 0), max(radius - 0.75, 0))
+            # 底边内阴影，给玻璃厚度
+            pa.save()
+            pa.setClipRect(QRectF(rect.x(), rect.center().y(), rect.width(), rect.height() / 2))
+            pa.setPen(QPen(QColor(25, 60, 110, 46), 1.0)); pa.setBrush(Qt.NoBrush)
+            pa.drawRoundedRect(rect.adjusted(2.2, 2.2, -2.2, -2.2),
+                               max(radius - 2.2, 0), max(radius - 2.2, 0))
+            pa.restore()
+
+def install_liquid_refraction(root, bg_painter):
+    if getattr(root, "_liquid_overlay", None) is None:
+        root._liquid_overlay = LiquidRefractionOverlay(root, bg_painter)
+    return root._liquid_overlay
+
+LiquidRefractionOverlay._TYPES = (QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QTextEdit, QPlainTextEdit, QTableWidget, QGroupBox, QFrame)
 
 class GlassWidget(QWidget):
-    """主窗口 central widget：自绘 2027 新年背景，灯笼轻摆（低频刷新不卡界面）。"""
+    """主窗口 central widget：自绘液态折射玻璃 v2 背景（蓝灰主调+斜纹点阵）。"""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._t0 = time.time()
-        self._anim = QTimer(self)
-        self._anim.timeout.connect(self.update)
-        self._anim.start(120)
+        install_liquid_refraction(self, paint_glass_bg_rect)
     def paintEvent(self, event):
         painter = QPainter(self)
-        paint_glass_bg(self, painter, time.time() - self._t0)
+        paint_glass_bg(self, painter)
         super().paintEvent(event)
 
 class GlassDialog(QDialog):
-    """所有弹窗基类（含登录卡密窗）：自绘 2027 新年背景，与主窗口一致。"""
+    """所有弹窗基类：自绘液态折射玻璃 v2 背景，与主窗口一致。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        install_liquid_refraction(self, paint_glass_bg_rect)
     def paintEvent(self, event):
         painter = QPainter(self)
         paint_glass_bg(self, painter)
         super().paintEvent(event)
 
 def apply_dark_titlebar(widget):
-    """Windows 标题栏改深酒红+奶油金字（DWM，与卡密后台同款）；非 Windows/旧系统静默降级。"""
+    """Windows 标题栏改蓝灰+深蓝字（DWM，跟液态玻璃皮肤）；非 Windows/旧系统静默降级。"""
     if sys.platform != "win32":
         return
     try:
@@ -424,17 +752,17 @@ def apply_dark_titlebar(widget):
         def set_attr(attr, value):
             v = ctypes.c_int(value)
             dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
-        set_attr(20, 1)          # DWMWA_USE_IMMERSIVE_DARK_MODE（Win10 1809+/Win11）
-        set_attr(19, 1)          # 旧版 Win10 同一属性编号
-        # COLORREF 是 0x00BBGGRR：深酒红 RGB(92,14,20)，奶油金 RGB(255,233,196)
-        set_attr(35, 0x00140E5C)  # DWMWA_CAPTION_COLOR（Win11）
-        set_attr(36, 0x00C4E9FF)  # DWMWA_TEXT_COLOR（Win11）
-        set_attr(34, 0x00140E5C)  # DWMWA_BORDER_COLOR（Win11）
+        set_attr(20, 0)          # 浅色标题栏（不用沉浸深色）
+        set_attr(19, 0)          # 旧版 Win10 同一属性编号
+        # COLORREF 是 0x00BBGGRR：蓝灰 RGB(168,200,232)，深蓝 RGB(22,50,79)
+        set_attr(35, 0x00E8C8A8)  # DWMWA_CAPTION_COLOR（Win11）
+        set_attr(36, 0x004F3216)  # DWMWA_TEXT_COLOR（Win11）
+        set_attr(34, 0x00E8C8A8)  # DWMWA_BORDER_COLOR（Win11）
     except Exception:
         pass  # 纯装饰：老系统不支持就用默认标题栏，不影响功能
 
 class _TitleBarFilter(QObject):
-    """主窗口/弹窗/消息框/文件框一显示就套深酒红标题栏，全软件一致。"""
+    """主窗口/弹窗/消息框/文件框一显示就套蓝灰标题栏，全软件一致。"""
     def eventFilter(self, obj, event):
         try:
             if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
@@ -861,7 +1189,12 @@ class ModuleDialog(GlassDialog):
                         "audio_effect": ["混响", "空旷大厅", "浴室", "收音机", "低音增强", "高音明亮"],
                         "region_mosaic": ["底部区域", "顶部区域", "中间区域", "全屏模糊"],
                         "progress_bar": ["粉色进度条", "蓝色进度条", "白色进度条"],
-                        "rotate_flip": ["旋转90度", "旋转180度", "旋转270度", "水平镜像", "垂直翻转"]}
+                        "rotate_flip": ["旋转90度", "旋转180度", "旋转270度", "水平镜像", "垂直翻转"],
+                        "scopes": ["直方图", "矢量图", "波形监看"],
+                        "motion_cut": ["2", "1", "3", "5"],
+                        "expression_motion": ["呼吸缩放", "左右摇摆", "弹跳入场", "缓慢漂移"],
+                        "mask_feather": ["圆形羽化", "圆角羽化"],
+                        "particles": ["星光飘落"]}
         self.preset.addItems(_preset_opts.get(value, []))
         self.param = QLineEdit(); self.param.setPlaceholderText("参数（如倍速/运镜方式，可空）")
         r = QHBoxLayout(); r.addWidget(self.preset); r.addWidget(self.param)
@@ -1733,23 +2066,23 @@ class TutorialOverlay(QWidget):
         self.setGeometry(win.rect())
         self.bubble = QFrame(self)
         self.bubble.setStyleSheet(
-            "QFrame{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5e0a12,stop:0.55 #8f1220,stop:1 #a31621);border-radius:20px;border:1px solid rgba(255,205,110,245);}"
-            "QLabel{color:#ffe9c4;background:transparent;border:none;}"
-            "QPushButton#demoBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #e8452c,stop:0.5 #c0272d,stop:1 #8f1220);border:1px solid rgba(255,217,138,245);"
-            "color:#ffe9c4;font-size:17px;font-weight:bold;border-radius:14px;padding:10px 26px;border:none;}"
-            "QPushButton#skipBtn{background:transparent;color:#ffd98a;border:none;font-size:14px;}"
-            "QPushButton#nextBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #a31621,stop:1 #6e0a16);color:#ffe9c4;font-size:15px;font-weight:bold;"
-            "border-radius:14px;padding:10px 20px;border:1px solid rgba(255,205,110,240);}")
+            "QFrame{background:rgba(255,255,255,18);border-radius:20px;border:1px solid rgba(255,255,255,225);}"
+            "QLabel{color:#1d3a5f;background:transparent;border:none;}"
+            "QPushButton#demoBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8ae0,stop:0.5 #1f6fc4,stop:1 #14509e);border:1px solid rgba(255,255,255,245);"
+            "color:#1d3a5f;font-size:17px;font-weight:bold;border-radius:14px;padding:10px 26px;border:none;}"
+            "QPushButton#skipBtn{background:transparent;color:#14509e;border:none;font-size:14px;}"
+            "QPushButton#nextBtn{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8ae0,stop:1 #14509e);color:#1d3a5f;font-size:15px;font-weight:bold;"
+            "border-radius:14px;padding:10px 20px;border:1px solid rgba(255,255,255,240);}")
         lay = QVBoxLayout(self.bubble); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
         head = QHBoxLayout()
         self.level_circle = QLabel("1"); self.level_circle.setFixedSize(40, 40); self.level_circle.setAlignment(Qt.AlignCenter)
-        self.level_circle.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #e8452c,stop:1 #8f1220);color:#ffe9c4;font-size:20px;font-weight:bold;border-radius:20px;border:1px solid rgba(255,217,138,245);")
+        self.level_circle.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8ae0,stop:1 #14509e);color:#1d3a5f;font-size:20px;font-weight:bold;border-radius:20px;border:1px solid rgba(255,255,255,245);")
         head.addWidget(self.level_circle)
         self.title = QLabel("新手村 第1关：自动剪辑")
-        self.title.setStyleSheet("font-size:21px;font-weight:bold;color:#ffd98a;")
+        self.title.setStyleSheet("font-size:21px;font-weight:bold;color:#14509e;")
         head.addWidget(self.title); head.addStretch()
         lay.addLayout(head)
-        self.stars = QLabel("☆ ☆ ☆ ☆ ☆"); self.stars.setStyleSheet("font-size:17px;color:#e8b34b;")
+        self.stars = QLabel("☆ ☆ ☆ ☆ ☆"); self.stars.setStyleSheet("font-size:17px;color:#2e7cd6;")
         lay.addWidget(self.stars)
         self.desc = QLabel(""); self.desc.setWordWrap(True); self.desc.setStyleSheet("font-size:16px;")
         lay.addWidget(self.desc)
@@ -1887,31 +2220,31 @@ class ProgressPanel(GlassDialog):
         self.setWindowTitle("正在帮你剪…"); self.resize(520, 460)
         self.setWindowIcon(app_icon())
         lay = QVBoxLayout(self); lay.setContentsMargins(28, 24, 28, 24); lay.setSpacing(10)
-        title = QLabel("正在帮你剪…"); title.setStyleSheet("font-size:26px;font-weight:bold;color:#ffd98a;")
+        title = QLabel("正在帮你剪…"); title.setStyleSheet("font-size:26px;font-weight:bold;color:#14509e;")
         lay.addWidget(title)
         sub = QLabel("剪好之后，这个画面会自己换，不用一直看着")
-        sub.setStyleSheet("font-size:15px;color:#ffd9a8;"); lay.addWidget(sub)
+        sub.setStyleSheet("font-size:15px;color:#3a5a80;"); lay.addWidget(sub)
         self.rows = []
         for name in self.STAGES:
-            lab = QLabel(name); lab.setStyleSheet("font-size:19px;color:rgba(255,233,196,165);padding:6px 0;")
+            lab = QLabel(name); lab.setStyleSheet("font-size:19px;color:rgba(29,58,95,150);padding:6px 0;")
             lay.addWidget(lab); self.rows.append(lab)
         seg = QHBoxLayout(); seg.setSpacing(6)
         self.segs = []
         for _ in self.STAGES:
             f = QFrame(); f.setFixedHeight(10)
-            f.setStyleSheet("background:rgba(94,10,18,200);border:1px solid rgba(255,205,110,200);border-radius:5px;")
+            f.setStyleSheet("background:rgba(255,255,255,160);border:1px solid rgba(255,255,255,220);border-radius:5px;")
             seg.addWidget(f); self.segs.append(f)
         lay.addLayout(seg)
         self.stall = QLabel("已经1分钟没有新进度，不一定是卡住。这一步要处理的东西比较多，电脑要算比较久。")
-        self.stall.setWordWrap(True); self.stall.setStyleSheet("font-size:14px;color:#ffd98a;")
+        self.stall.setWordWrap(True); self.stall.setStyleSheet("font-size:14px;color:#14509e;")
         self.stall.setVisible(False); lay.addWidget(self.stall)
-        self.elapsed = QLabel("已经过了 0:00"); self.elapsed.setStyleSheet("font-size:16px;color:#ffe9c4;")
+        self.elapsed = QLabel("已经过了 0:00"); self.elapsed.setStyleSheet("font-size:16px;color:#1d3a5f;")
         lay.addWidget(self.elapsed)
-        hint = QLabel("影片越长，要等越久"); hint.setStyleSheet("font-size:14px;color:rgba(255,233,196,190);")
+        hint = QLabel("影片越长，要等越久"); hint.setStyleSheet("font-size:14px;color:rgba(29,58,95,170);")
         lay.addWidget(hint)
         row = QHBoxLayout()
         self.stop_btn = QPushButton("停下来"); self.stop_btn.clicked.connect(self._stop)
-        self.stop_btn.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #a31621,stop:1 #6e0a16);color:#ffe9c4;font-size:16px;font-weight:bold;border-radius:16px;padding:10px 26px;border:1px solid rgba(255,205,110,240);")
+        self.stop_btn.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8ae0,stop:1 #14509e);color:#1d3a5f;font-size:16px;font-weight:bold;border-radius:16px;padding:10px 26px;border:1px solid rgba(255,255,255,240);")
         self.open_btn = QPushButton("打开输出文件夹"); self.open_btn.setVisible(False)
         self.open_btn.clicked.connect(lambda: self.win.open_out())
         self.close_btn = QPushButton("关掉"); self.close_btn.setVisible(False)
@@ -1924,17 +2257,17 @@ class ProgressPanel(GlassDialog):
         for i, lab in enumerate(self.rows):
             if self.done_all or i < self.stage:
                 lab.setText(f"✓　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:#ffd98a;font-weight:bold;padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:#14509e;font-weight:bold;padding:6px 0;")
             elif i == self.stage:
                 lab.setText(f"{self.SPIN[self._spin_i % len(self.SPIN)]}　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:#ffd98a;font-weight:bold;padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:#14509e;font-weight:bold;padding:6px 0;")
             else:
                 lab.setText(f"○　{self.STAGES[i]}")
-                lab.setStyleSheet("font-size:19px;color:rgba(255,233,196,165);padding:6px 0;")
+                lab.setStyleSheet("font-size:19px;color:rgba(29,58,95,150);padding:6px 0;")
         for i, f in enumerate(self.segs):
             filled = self.done_all or i < self.stage
             current = (not self.done_all) and i == self.stage
-            color = "rgba(232,179,75,240)" if filled else ("rgba(232,69,44,240)" if current else "rgba(94,10,18,200)")
+            color = "rgba(46,124,214,240)" if filled else ("rgba(127,196,240,240)" if current else "rgba(255,255,255,160)")
             f.setStyleSheet(f"background:{color};border-radius:5px;")
     def _tick(self):
         self._spin_i += 1
@@ -2009,12 +2342,12 @@ def check_model_on_start(win):
     size_mb = cfg.get("model_size_mb") or 0
     dlg = GlassDialog(win); dlg.setWindowTitle("下载语音识别模型"); dlg.resize(520, 320)
     lay = QVBoxLayout(dlg); lay.setContentsMargins(28, 24, 28, 24)
-    title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a;")
+    title = QLabel("先下载语音识别模型"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#14509e;")
     lay.addWidget(title)
     size_text = f"约 {size_mb} MB，" if size_mb else ""
     body = QLabel(f"软件要先听懂影片在说什么，才能自动剪。模型{size_text}只下载一次，"
                   "之后识别都在这台电脑上完成，影片不会上传。")
-    body.setWordWrap(True); body.setStyleSheet("font-size:16px;color:#ffe9c4;")
+    body.setWordWrap(True); body.setStyleSheet("font-size:16px;color:#1d3a5f;")
     lay.addWidget(body)
     bar = QProgressBar(); bar.setRange(0, 100); bar.setVisible(False); lay.addWidget(bar)
     detail = QLabel(""); lay.addWidget(detail)
@@ -2047,7 +2380,7 @@ SIMPLE_CARDS = ["简易混剪", "替换插入混剪", "时间轴编辑", "字幕
                 "逐字稿剪辑", "剪口头禅", "自动配乐", "字幕选段",
                 "静音剪除", "长视频切片", "字幕生成校正", "主题成片", "无损快剪",
                 "转场大全", "文字动画", "滤镜大全", "模板套用", "卡点混剪",
-                "封面制作", "导出规格", "画布填充", "贴纸水印"]
+                "封面制作", "导出规格", "画布填充", "贴纸水印", "爆款切片包", "静止画面剪除", "数据批量模板", "成片质检", "星光粒子"]
 def load_ui_mode():
     try:
         mode = json.loads((BASE_DIR / "ui_state.json").read_text(encoding="utf-8")).get("mode")
@@ -2063,38 +2396,296 @@ def save_ui_mode(mode):
     except OSError as e:
         _log_swallowed("save_ui_mode", e)
 
+# ---------------- 完整模式工具：偏好/知识包/扩充/硬件/快捷键 ----------------
+PREFS_FILE = BASE_DIR / "editor_prefs.json"
+PREF_DEFAULTS = {"transition_seconds": 0.5, "photo_seconds": 3, "delete_fill_gap": True,
+                 "wheel_action": "scroll_time", "play_scroll": "page", "shortcut_preset": "editkin"}
+SHORTCUT_PRESETS = {
+    "editkin": ("本软件预设", {"import": "Ctrl+O", "timeline": "Ctrl+T", "export": "Ctrl+E", "stop": "Escape",
+                              "cat1": "Ctrl+1", "cat2": "Ctrl+2", "cat3": "Ctrl+3", "cat4": "Ctrl+4",
+                              "cat5": "Ctrl+5", "cat6": "Ctrl+6", "cat7": "Ctrl+7"}),
+    "premiere": ("Premiere 习惯", {"import": "Ctrl+I", "timeline": "Ctrl+T", "export": "Ctrl+M", "stop": "Escape",
+                                   "cat1": "Ctrl+1", "cat2": "Ctrl+2", "cat3": "Ctrl+3", "cat4": "Ctrl+4",
+                                   "cat5": "Ctrl+5", "cat6": "Ctrl+6", "cat7": "Ctrl+7"}),
+    "resolve": ("Resolve 习惯", {"import": "Ctrl+I", "timeline": "Ctrl+E", "export": "Ctrl+Shift+E", "stop": "Escape",
+                                 "cat1": "Ctrl+1", "cat2": "Ctrl+2", "cat3": "Ctrl+3", "cat4": "Ctrl+4",
+                                 "cat5": "Ctrl+5", "cat6": "Ctrl+6", "cat7": "Ctrl+7"}),
+    "finalcut": ("Final Cut 习惯", {"import": "Cmd+I", "timeline": "Cmd+T", "export": "Cmd+E", "stop": "Escape",
+                                    "cat1": "Ctrl+1", "cat2": "Ctrl+2", "cat3": "Ctrl+3", "cat4": "Ctrl+4",
+                                    "cat5": "Ctrl+5", "cat6": "Ctrl+6", "cat7": "Ctrl+7"}),
+}
+SHORTCUT_LABELS = {"import": "选择文件夹导入素材", "timeline": "打开时间轴编辑", "export": "开始工作（导出）",
+                   "stop": "停止工作", "cat1": "切换分类1", "cat2": "切换分类2", "cat3": "切换分类3",
+                   "cat4": "切换分类4", "cat5": "切换分类5", "cat6": "切换分类6", "cat7": "切换分类7"}
+
+def load_prefs():
+    prefs = dict(PREF_DEFAULTS)
+    try:
+        data = json.loads(PREFS_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            prefs.update({k: v for k, v in data.items() if k in PREF_DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return prefs
+
+def save_prefs(prefs):
+    try:
+        PREFS_FILE.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except OSError as e:
+        _log_swallowed("save_prefs", e); return False
+
+def _pack_dir(name):
+    d = BASE_DIR / name
+    try: d.mkdir(parents=True, exist_ok=True)
+    except OSError: pass
+    return d
+
+def _list_packs(name):
+    d = _pack_dir(name)
+    try:
+        return sorted([f for f in d.iterdir() if f.is_file()], key=lambda f: f.name.lower())
+    except OSError:
+        return []
+
+def _install_pack(src, dest_dir_name):
+    """安装知识包/扩充包：校验后缀（json/md/txt/zip），json 验格式，复制进目录。返回文件名。"""
+    src = Path(src)
+    if src.suffix.lower() not in (".json", ".md", ".txt", ".zip"):
+        raise ValueError("只支持 .json / .md / .txt / .zip 文件")
+    if src.suffix.lower() == ".json":
+        json.loads(src.read_text(encoding="utf-8"))  # 坏 JSON 直接报错，不装
+    if src.suffix.lower() == ".zip":
+        with zipfile.ZipFile(src) as z:
+            bad = z.testzip()
+            if bad: raise ValueError(f"压缩包损坏：{bad}")
+    dest = _pack_dir(dest_dir_name) / src.name
+    if dest.resolve() != src.resolve():
+        shutil.copy2(src, dest)
+    return dest
+
+def detect_hardware():
+    """真实检测：CPU 核数 + ffmpeg 可用硬件编码器（nvenc/qsv/amf）。"""
+    info = {"cpu": os.cpu_count() or 0, "encoders": [], "ffmpeg": ""}
+    try:
+        exe = core._ffmpeg_bin()
+        info["ffmpeg"] = exe
+        r = subprocess.run([exe, "-nostdin", "-hide_banner", "-encoders"],
+                           capture_output=True, text=True, timeout=20)
+        out = (r.stdout or "") + (r.stderr or "")
+        for name, label in [("h264_nvenc", "NVIDIA NVENC"), ("h264_qsv", "Intel QSV"),
+                            ("h264_amf", "AMD AMF"), ("libx264", "CPU x264")]:
+            if name in out:
+                info["encoders"].append(label)
+    except Exception as e:
+        info["error"] = str(e)
+    return info
+
 class SettingsDialog(GlassDialog):
-    """设定弹窗：聚合更新/卡密/教学/模式/输出文件夹（原入口保留）。"""
+    """设定：基础设定 + 完整模式工具（知识包/扩充功能/硬件加速/快捷键/剪辑偏好）。"""
     def __init__(self, win):
         super().__init__(win); self.win = win
-        self.setWindowTitle("设定"); self.resize(460, 420)
-        lay = QVBoxLayout(self); lay.setContentsMargins(26, 22, 26, 22); lay.setSpacing(12)
-        title = QLabel("设定"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a;")
-        lay.addWidget(title)
+        self.setWindowTitle("设定"); self.resize(760, 720)
+        outer = QVBoxLayout(self); outer.setContentsMargins(22, 18, 22, 18); outer.setSpacing(10)
+        title = QLabel("设定"); title.setStyleSheet("font-size:24px;font-weight:bold;color:#14509e;")
+        outer.addWidget(title)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background: transparent;")
+        body = QWidget(); lay = QVBoxLayout(body); lay.setSpacing(12)
+        scroll.setWidget(body); outer.addWidget(scroll, 1)
         lay.addWidget(QLabel(win._lic_text()))
         _mk = masked_saved_key()
         if _mk:
             lay.addWidget(QLabel(f"当前卡密：{_mk}"))
-        def add_btn(text, fn):
-            b = QPushButton(text); b.setMinimumHeight(44); b.clicked.connect(fn); lay.addWidget(b); return b
+        def add_btn(text, fn, parent_lay=None):
+            b = QPushButton(text); b.setMinimumHeight(42); b.clicked.connect(fn)
+            (parent_lay or lay).addWidget(b); return b
         add_btn("检查更新", lambda: (self.accept(), win.check_update(manual=True)))
         add_btn("设备解绑", lambda: (self.accept(), win.device_unbind()))
         add_btn("重看新手教学", lambda: (self.accept(), win.start_tutorial(force=True)))
         mode_row = QHBoxLayout(); mode_row.addWidget(QLabel("界面模式："))
         self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True)
+        self.simple_btn.setToolTip("简单模式：只显示常用功能，上手快、处理快，适合日常批量混剪")
         self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True)
+        self.full_btn.setToolTip("完整模式：全部专业剪辑工具都打开，功能多、参数多，处理耗时比较长，适合精细剪辑")
         self.simple_btn.clicked.connect(lambda: self._set_mode("simple"))
         self.full_btn.clicked.connect(lambda: self._set_mode("full"))
         mode_row.addWidget(self.simple_btn); mode_row.addWidget(self.full_btn); mode_row.addStretch()
         lay.addLayout(mode_row)
+        self.mode_note = QLabel()
+        self.mode_note.setWordWrap(True); lay.addWidget(self.mode_note)
         self._sync_mode()
         add_btn("打开输出文件夹", lambda: win.open_out())
+
+        # ---- 完整模式工具 ----
+        head = QLabel("完整模式工具"); head.setStyleSheet("font-size:20px;font-weight:bold;color:#14509e;")
+        lay.addWidget(head)
+        self.prefs = load_prefs()
+
+        # 知识包
+        lay.addWidget(QLabel("知识包：把一位剪辑师的做法装进来（规则、每种片怎么剪），"
+                             "装上之后自动混剪会照它的方式选段。支持 .json/.md/.txt/.zip，一个项目最多用一个。"))
+        self.knowledge_list = QListWidget(); self.knowledge_list.setMaximumHeight(110); lay.addWidget(self.knowledge_list)
+        add_btn("导入知识包…", lambda: self._import_pack("knowledge_packs", self.knowledge_list, "知识包"))
+        self._refresh_packs("knowledge_packs", self.knowledge_list)
+
+        # 扩充功能
+        lay.addWidget(QLabel("扩充功能：安装别人做的模板、动效、调色、字型、音效、配色、插件包"
+                             "（.json 预设 / .zip 包）。装在软件目录 extensions 文件夹，更新软件不影响它们；"
+                             ".json 预设会同时放进 presets，可在「预设包套用」里使用。"))
+        self.ext_list = QListWidget(); self.ext_list.setMaximumHeight(110); lay.addWidget(self.ext_list)
+        add_btn("从档案安装扩充功能…", self._install_extension)
+        self._refresh_packs("extensions", self.ext_list)
+
+        # 硬件加速
+        lay.addWidget(QLabel("硬件加速：下面是这台电脑的真实检测结果。预览、特效与调色预览、3D 由 CPU 处理；"
+                             "导出编码如有 NVIDIA/Intel/AMD 硬件编码器会优先用它，没有就用 CPU x264。"))
+        self.hw_label = QLabel("正在检测…"); self.hw_label.setWordWrap(True); lay.addWidget(self.hw_label)
+        add_btn("再检测一次", self._detect_hw)
+        QTimer.singleShot(50, self._detect_hw)
+
+        # 快捷键
+        lay.addWidget(QLabel("快捷键：切换预设会立刻生效（主窗口导入/时间轴/导出/停止/分类）；"
+                             "时间轴内 Ctrl+Z 撤销、Ctrl+S 保存、Ctrl+Enter 导出、Delete 删除。"))
+        preset_row = QHBoxLayout(); self.preset_btns = {}
+        for key, (label, _m) in SHORTCUT_PRESETS.items():
+            b = QPushButton(label); b.setCheckable(True)
+            b.clicked.connect(lambda _, k=key: self._set_shortcut_preset(k))
+            preset_row.addWidget(b); self.preset_btns[key] = b
+        lay.addLayout(preset_row)
+        self.sc_search = QLineEdit(); self.sc_search.setPlaceholderText("搜寻功能或按键")
+        self.sc_search.textChanged.connect(self._fill_shortcuts); lay.addWidget(self.sc_search)
+        self.sc_table = QTableWidget(0, 2); self.sc_table.setHorizontalHeaderLabels(["功能", "按键"])
+        self.sc_table.setColumnWidth(0, 380); self.sc_table.setMaximumHeight(230); lay.addWidget(self.sc_table)
+        add_btn("全部恢复预设", lambda: self._set_shortcut_preset("editkin"))
+        self._sync_preset_btns(); self._fill_shortcuts()
+
+        # 剪辑偏好
+        lay.addWidget(QLabel("剪辑偏好：保存后立刻生效，混剪/时间轴会按这里的数值走。"))
+        form = QFormLayout(); form.setSpacing(8)
+        self.pref_transition = QComboBox()
+        for v in (0.3, 0.5, 0.8, 1.0, 1.5):
+            self.pref_transition.addItem(f"{v} 秒" + ("（预设）" if v == 0.5 else ""), v)
+        self.pref_transition.setCurrentIndex(max(0, self.pref_transition.findData(self.prefs["transition_seconds"])))
+        form.addRow("转场长度", self.pref_transition)
+        self.pref_photo = QComboBox()
+        for v in (2, 3, 4, 5):
+            self.pref_photo.addItem(f"{v} 秒" + ("（预设）" if v == 3 else ""), v)
+        self.pref_photo.setCurrentIndex(max(0, self.pref_photo.findData(self.prefs["photo_seconds"])))
+        form.addRow("照片放进时间轴的长度", self.pref_photo)
+        self.pref_fill = QComboBox(); self.pref_fill.addItem("补上空隙（预设）", True); self.pref_fill.addItem("保留空隙", False)
+        self.pref_fill.setCurrentIndex(0 if self.prefs["delete_fill_gap"] else 1)
+        form.addRow("删除片段时", self.pref_fill)
+        self.pref_wheel = QComboBox()
+        self.pref_wheel.addItem("左右滚动时间（预设）", "scroll_time"); self.pref_wheel.addItem("缩放时间轴", "zoom")
+        self.pref_wheel.setCurrentIndex(max(0, self.pref_wheel.findData(self.prefs["wheel_action"])))
+        form.addRow("时间轴上的滚轮", self.pref_wheel)
+        self.pref_play = QComboBox()
+        self.pref_play.addItem("整页翻过去（预设）", "page"); self.pref_play.addItem("跟随播放头", "follow")
+        self.pref_play.setCurrentIndex(max(0, self.pref_play.findData(self.prefs["play_scroll"])))
+        form.addRow("播放时，时间轴", self.pref_play)
+        lay.addLayout(form)
+        lay.addWidget(QLabel("滚轮说明：Alt+滚轮缩放，Shift+滚轮上下滚动轨道，Ctrl+滚轮缩放时间轴。"))
+        add_btn("保存剪辑偏好", self._save_edit_prefs)
+        add_btn("全部恢复预设", self._reset_edit_prefs)
         lay.addStretch()
+        close = QPushButton("关闭"); close.clicked.connect(self.accept); outer.addWidget(close)
+
     def _sync_mode(self):
         self.simple_btn.setChecked(self.win.ui_mode == "simple")
         self.full_btn.setChecked(self.win.ui_mode == "full")
+        if hasattr(self, "mode_note"):
+            cur = "简单模式（上手快、处理快）" if self.win.ui_mode == "simple" else "完整模式（专业剪辑，处理耗时比较长）"
+            self.mode_note.setText(
+                f"当前：{cur}。\n"
+                "简单模式：只显示常用功能，上手快、处理快，适合日常批量混剪。\n"
+                "完整模式：全部专业剪辑工具（时间轴、字幕、调色、转场、特效等）和参数面板都打开，"
+                "功能多、参数多，处理耗时比较长，适合精细剪辑；电脑配置一般时建议先用简单模式。")
     def _set_mode(self, mode):
         self.win.apply_ui_mode(mode); self._sync_mode()
+    def _refresh_packs(self, dirname, listw):
+        listw.clear()
+        packs = _list_packs(dirname)
+        if not packs:
+            listw.addItem("（还没有安装）")
+        for f in packs:
+            listw.addItem(f"{f.name}　{f.stat().st_size // 1024} KB")
+    def _import_pack(self, dirname, listw, label):
+        f, _ = QFileDialog.getOpenFileName(self, f"选择{label}文件", "", "包文件 (*.json *.md *.txt *.zip)")
+        if not f: return
+        try:
+            dest = _install_pack(f, dirname)
+            self._refresh_packs(dirname, listw)
+            QMessageBox.information(self, label, f"已安装：{dest.name}")
+        except Exception as e:
+            QMessageBox.warning(self, label, f"安装失败：{e}")
+    def _install_extension(self):
+        f, _ = QFileDialog.getOpenFileName(self, "选择扩充功能档案", "", "扩充包 (*.json *.zip *.md *.txt)")
+        if not f: return
+        try:
+            dest = _install_pack(f, "extensions")
+            extra = ""
+            if dest.suffix.lower() == ".json":
+                _install_pack(str(dest), "presets")
+                extra = "\n已同时放进 presets，可在「预设包套用」里使用。"
+            self._refresh_packs("extensions", self.ext_list)
+            QMessageBox.information(self, "扩充功能", f"已安装：{dest.name}{extra}")
+        except Exception as e:
+            QMessageBox.warning(self, "扩充功能", f"安装失败：{e}")
+    def _detect_hw(self):
+        self.hw_label.setText("正在检测…")
+        worker = _FnWorker(detect_hardware); self._hw_worker = worker
+        worker.done.connect(self._hw_done)
+        worker.failed.connect(lambda e: self.hw_label.setText(f"检测失败：{e}"))
+        worker.start()
+    def _hw_done(self, info):
+        enc = "、".join(info.get("encoders") or []) or "未检测到（导出将用 CPU）"
+        gpu = [x for x in info.get("encoders") or [] if "CPU" not in x]
+        self.hw_label.setText(
+            f"预览：CPU\n特效与调色预览：CPU\n3D：CPU\n"
+            f"导出编码：{enc}" + (f"（可用硬件加速：{'、'.join(gpu)}）" if gpu else "（无硬件编码器，导出用 CPU，速度较慢）") +
+            f"\nCPU 核心：{info.get('cpu') or '未知'}　ffmpeg：{info.get('ffmpeg') or '未找到'}")
+    def _sync_preset_btns(self):
+        cur = self.prefs.get("shortcut_preset", "editkin")
+        for k, b in self.preset_btns.items():
+            b.setChecked(k == cur)
+    def _set_shortcut_preset(self, key):
+        self.prefs["shortcut_preset"] = key; save_prefs(self.prefs)
+        self._sync_preset_btns(); self._fill_shortcuts()
+        if hasattr(self.win, "apply_shortcut_preset"):
+            self.win.apply_shortcut_preset(key)
+    def _fill_shortcuts(self, *_a):
+        key = self.prefs.get("shortcut_preset", "editkin")
+        mapping = SHORTCUT_PRESETS.get(key, SHORTCUT_PRESETS["editkin"])[1]
+        q = self.sc_search.text().strip().lower() if hasattr(self, "sc_search") else ""
+        self.sc_table.setRowCount(0)
+        for action, label in SHORTCUT_LABELS.items():
+            seq = mapping.get(action, "").replace("Cmd+", "Ctrl+")  # Windows 上 Cmd 实际绑定为 Ctrl，显示一致
+            if q and q not in label.lower() and q not in seq.lower():
+                continue
+            row = self.sc_table.rowCount(); self.sc_table.insertRow(row)
+            self.sc_table.setItem(row, 0, QTableWidgetItem(label))
+            self.sc_table.setItem(row, 1, QTableWidgetItem(seq))
+    def _save_edit_prefs(self):
+        self.prefs.update({
+            "transition_seconds": self.pref_transition.currentData(),
+            "photo_seconds": self.pref_photo.currentData(),
+            "delete_fill_gap": bool(self.pref_fill.currentData()),
+            "wheel_action": self.pref_wheel.currentData(),
+            "play_scroll": self.pref_play.currentData()})
+        if save_prefs(self.prefs):
+            QMessageBox.information(self, "剪辑偏好", "已保存，立刻生效。")
+        else:
+            QMessageBox.warning(self, "剪辑偏好", "保存失败：软件目录不可写。")
+    def _reset_edit_prefs(self):
+        keep = self.prefs.get("shortcut_preset", "editkin")
+        self.prefs = dict(PREF_DEFAULTS); self.prefs["shortcut_preset"] = keep
+        save_prefs(self.prefs)
+        self.pref_transition.setCurrentIndex(max(0, self.pref_transition.findData(0.5)))
+        self.pref_photo.setCurrentIndex(max(0, self.pref_photo.findData(3)))
+        self.pref_fill.setCurrentIndex(0); self.pref_wheel.setCurrentIndex(0); self.pref_play.setCurrentIndex(0)
+        QMessageBox.information(self, "剪辑偏好", "已全部恢复预设。")
 
 
 # ---------------- 专业剪辑窗口（Editkin 同类功能，简体中文） ----------------
@@ -2134,13 +2725,16 @@ class ShortcutsDialog(GlassDialog):
         super().__init__(parent); self.setWindowTitle("快捷键"); self.resize(520, 480)
         lay = QVBoxLayout(self)
         text = QTextEdit(); text.setReadOnly(True)
+        _prefs = load_prefs()
+        _map = {k: v.replace("Cmd+", "Ctrl+") for k, v in
+                SHORTCUT_PRESETS.get(_prefs.get("shortcut_preset", "editkin"), SHORTCUT_PRESETS["editkin"])[1].items()}
         text.setPlainText(
-            "主窗口\n"
-            "Ctrl+O  选择文件夹导入素材\n"
-            "Ctrl+T  打开时间轴编辑\n"
-            "Ctrl+E  开始工作（导出）\n"
-            "Esc     停止工作\n"
-            "Ctrl+1~7 切换功能分类\n\n"
+            f"主窗口（当前预设：{SHORTCUT_PRESETS.get(_prefs.get('shortcut_preset','editkin'), SHORTCUT_PRESETS['editkin'])[0]}，在「设定」里可切换）\n"
+            f"{_map['import']}  选择文件夹导入素材\n"
+            f"{_map['timeline']}  打开时间轴编辑\n"
+            f"{_map['export']}  开始工作（导出）\n"
+            f"{_map['stop']}     停止工作\n"
+            f"{_map['cat1']}~7 切换功能分类\n\n"
             "时间轴编辑\n"
             "Ctrl+Z  撤销一步\n"
             "Ctrl+S  保存工程\n"
@@ -2468,6 +3062,384 @@ class TranscriptDialog(GlassDialog):
         self.worker.start()
 
 
+class LoginPage(QWidget):
+    """卡密登录页（主窗口内嵌，不再弹独立登录窗）：banner/卡密输入/协议/解绑/检查更新/登录/档位说明/消息区。"""
+    def __init__(self, win):
+        super().__init__(win); self.win = win
+        self._worker = None; self._busy = False; self._key_cleared = False
+        outer = QVBoxLayout(self); outer.setContentsMargins(24, 24, 24, 24)
+        outer.addStretch()
+        center = QHBoxLayout(); center.addStretch()
+        card = QFrame(); card.setObjectName("glassCard")
+        card.setMinimumWidth(500); card.setMaximumWidth(620)
+        lay = QVBoxLayout(card); lay.setContentsMargins(30, 26, 30, 26); lay.setSpacing(12)
+        banner = QLabel("批量自动剪辑\n高效视频剪辑"); banner.setAlignment(Qt.AlignCenter)
+        banner.setObjectName("banner")
+        lay.addWidget(banner)
+        lay.addWidget(QLabel("输入卡密登录后即可使用；输入卡密后自动绑定本机，换电脑需先在原电脑解绑。"))
+        row = QHBoxLayout(); row.addWidget(QLabel("卡密："))
+        self.key_edit = QLineEdit(); self.key_edit.setPlaceholderText("请输入卡密（显示为 ***）")
+        self.key_edit.setEchoMode(QLineEdit.Password)  # 保密显示，粘贴照常
+        self.key_edit.setMinimumHeight(40)
+        self.key_edit.textEdited.connect(self._on_key_edited)
+        self.key_edit.returnPressed.connect(self._activate)
+        row.addWidget(self.key_edit, 1)
+        self.eye_btn = QPushButton("👁"); self.eye_btn.setObjectName("eyeBtn")
+        self.eye_btn.setCheckable(True); self.eye_btn.setToolTip("显示/隐藏卡密")
+        self.eye_btn.toggled.connect(self._toggle_eye)
+        row.addWidget(self.eye_btn)
+        lay.addLayout(row)
+        self.saved_label = QLabel(); lay.addWidget(self.saved_label)
+        self.agree = QCheckBox("已阅读并同意"); self.agree.toggled.connect(lambda _on: self._sync_login_btn())
+        link = QPushButton("【用户协议】"); link.setFlat(True); link.clicked.connect(self._agreement)
+        r2 = QHBoxLayout(); r2.addWidget(self.agree); r2.addWidget(link); r2.addStretch(); lay.addLayout(r2)
+        self.msg = QLabel(); self.msg.setWordWrap(True); self.msg.setMinimumHeight(22)
+        lay.addWidget(self.msg)
+        r3 = QHBoxLayout(); r3.setSpacing(10)
+        self.unbind_btn = QPushButton("解绑"); self.unbind_btn.setMinimumHeight(44)
+        self.unbind_btn.clicked.connect(self._unbind)
+        self.update_btn = QPushButton("检查更新"); self.update_btn.setMinimumHeight(44)
+        self.update_btn.clicked.connect(lambda: self.win.check_update(manual=True))
+        self.login_btn = QPushButton("登录"); self.login_btn.setObjectName("loginBtn")
+        self.login_btn.setMinimumHeight(44); self.login_btn.clicked.connect(self._activate)
+        r3.addWidget(self.unbind_btn); r3.addWidget(self.update_btn); r3.addWidget(self.login_btn, 1)
+        lay.addLayout(r3)
+        tier = QLabel("段位档位：青铜·15分钟试用 / 白银·1小时体验 / 黄金·1天 / 铂金·1个月 / "
+                      "钻石·1季度 / 星耀·1年 / 王者·永久，按需购买；到期后输入续费的新卡密即可继续使用。")
+        tier.setWordWrap(True); lay.addWidget(tier)
+        contact = _buy_contact()
+        lay.addWidget(QLabel(f"购买卡密请联系：{contact}" if contact else "没有卡密？请联系卖家购买。"))
+        center.addWidget(card); center.addStretch()
+        outer.addLayout(center); outer.addStretch()
+        self.refresh_saved(); self._sync_login_btn()
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        paint_glass_bg(self, painter)
+        super().paintEvent(event)
+    def set_message(self, msg):
+        self.msg.setText(str(msg or ""))
+    def set_busy(self, busy, msg=""):
+        self._busy = busy
+        for w in (self.key_edit, self.eye_btn, self.agree, self.unbind_btn, self.update_btn):
+            w.setEnabled(not busy)
+        self.login_btn.setText("验证中…" if busy else "登录")
+        self._sync_login_btn()
+        if msg:
+            self.set_message(msg)
+    def _sync_login_btn(self):
+        self.login_btn.setEnabled(self.agree.isChecked() and not self._busy)
+    def _on_key_edited(self, text):
+        self._key_cleared = not text.strip()
+    def refresh_saved(self):
+        """本机已保存卡密时预填（*** 显示）并打码提示；用户手动清空后不再自动填回。"""
+        mk = masked_saved_key()
+        self.saved_label.setText(f"本机已保存卡密：{mk}" if mk else "")
+        self.saved_label.setVisible(bool(mk))
+        if mk and not self.key_edit.text().strip() and not self._key_cleared:
+            try:
+                self.key_edit.setText(lic_file().read_text(encoding="utf-8").strip())
+            except OSError:
+                pass  # 读不了就留空，用户重新粘贴；登录时会有明确报错
+    def _toggle_eye(self, show):
+        self.key_edit.setEchoMode(QLineEdit.Normal if show else QLineEdit.Password)
+        self.eye_btn.setText("🙈" if show else "👁")
+    def _warn(self, err):
+        title, body = license_error_advice(err)
+        self.set_message(str(err))
+        QMessageBox.warning(self, title, body)
+    def _agreement(self):
+        d = GlassDialog(self); d.setWindowTitle("用户协议"); d.resize(560, 420)
+        v = QVBoxLayout(d); t = QTextEdit(); t.setReadOnly(True)
+        t.setPlainText("用户协议（批量剪辑软件许可协议）\n\n一、许可授予\n每张卡密原则上对应一台指定计算机使用，超出授权范围使用需另行购买相应授权。分发本软件时应保持软件完整真实，并附带相关文档与本协议。\n\n二、著作权归属\n本软件的知识产权归版权人所有；软件可接入内容的相关权利归各自权利人所有。\n\n三、保证\n本软件按现状提供，版权人不对准确性、适用性等作全面保证，使用风险由用户自行承担。\n\n四、账户管理与限制\n注册信息应真实、准确、完整；账户安全由用户负责，第三方登录服务的使用风险亦由用户承担。\n\n五、用户信息规范\n用户不得发布违法、侵权或不良信息，不得发布他人隐私信息；对第三方信息应自行甄别并承担责任。用户应使用自有或已获授权的素材进行剪辑。\n\n六、违约处理\n违反法规、本协议或相关规则时，版权人可采取删除信息、限制功能、暂停或终止服务等措施，并可追究法律责任。\n\n七、知识产权\n用户不得侵害他人知识产权；上传信息即视为授权版权人使用，侵权内容经投诉核实后可被处理，多次侵权可能导致账户受限。\n\n八、免责声明\n不可抗力、第三方链接与内容、使用软件产生的风险等主要由用户自行承担；本协议条款可修订，继续使用视为接受修订。\n\n九、其他权利和限制\n禁止反向工程、反向编译和反向汇编；软件组件不可分割使用；违反协议可被终止许可；版权人可进行替换、修改和升级；争议协商不成时，由版权人所在地仲裁机构或法院解决，版权人保留最终解释权。\n\n十、卡密与解绑\n卡密有效期内可正常使用，到期需续费或重新购买。设备解绑每次扣除3600秒，每月最多解绑10次。")
+        v.addWidget(t); b = QPushButton("同意并关闭"); b.clicked.connect(d.accept); v.addWidget(b); d.exec()
+    def _unbind(self):
+        if self._busy:
+            return
+        f = lic_file()
+        saved = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+        key = self.key_edit.text().strip() or saved
+        if not key:
+            self._warn("先输入要解绑的卡密"); return
+        if QMessageBox.question(self, "设备解绑",
+                "解绑将扣除3600秒，解绑后可在新电脑重新输入同一卡密登录。确定解绑吗？") != QMessageBox.Yes:
+            return
+        self.set_busy(True, "正在解绑…")
+        worker = _FnWorker(lambda: license_core.unbind_key(key)); self._worker = worker
+        worker.done.connect(lambda r: self._unbind_done(key, saved, r))
+        worker.failed.connect(self._worker_failed)
+        worker.start()
+    def _unbind_done(self, key, saved, result):
+        self.set_busy(False)
+        ok, info = result if isinstance(result, tuple) and len(result) == 2 else (False, result)
+        if not ok:
+            self._warn(info.get("error") or info if isinstance(info, dict) else info); return
+        if key == saved:  # 只清本机保存的登录记录，解绑别人输入的卡不误删本机登录
+            for p in (lic_file(), state_file()):
+                if p.exists(): p.unlink()
+        if self.key_edit.text().strip() == key:
+            self.key_edit.clear(); self._key_cleared = True
+        self.refresh_saved()
+        self.set_message(f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0) if isinstance(info, dict) else 0}次），可在新电脑重新输入同一卡密登录")
+    def _activate(self):
+        if self._busy:
+            return
+        if not self.agree.isChecked():
+            self.set_message("请先勾选「已阅读并同意」用户协议再登录。"); return
+        key = self.key_edit.text().strip()
+        if not key:
+            self._warn("请输入卡密"); return
+        self.set_busy(True, "正在验证卡密…")
+        worker = _FnWorker(lambda: license_core.activate_key(key)); self._worker = worker
+        worker.done.connect(lambda r: self._login_done(key, r))
+        worker.failed.connect(self._worker_failed)
+        worker.start()
+    def _worker_failed(self, err):
+        self.set_busy(False); self._warn(err)
+    def _login_done(self, key, result):
+        self.set_busy(False)
+        ok, info = result if isinstance(result, tuple) and len(result) == 2 else (False, result)
+        if not ok:
+            self._warn(info.get("error") or info if isinstance(info, dict) else info); return
+        info = info if isinstance(info, dict) else {}
+        try:
+            lic_file().write_text(key, encoding="utf-8")
+            _save_license_state(info)
+        except OSError as e:
+            self._warn(f"卡密验证通过，但保存登录记录失败：{e}。请确认软件目录可写后重试。"); return
+        li = license_info_from_state(load_state())
+        if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
+            self._warn("卡密已到期，请输入续费的新卡密激活。"); return
+        self._key_cleared = False; self.refresh_saved()
+        self.set_message("登录成功！")
+        QMessageBox.information(self, "信息", license_success_text(info))
+        self.win.on_login_success(info)
+
+
+# ---------------- 首页选择页 / 主题页 / AI助手（图三第一呈现 + 图一挑样子） ----------------
+THEMES = [
+    ("自动判断类型", "不知道选哪个就按这个", "照影片决定", "none", "none"),
+    ("旅游 Vlog", "旅行剪贴 · 节奏照素材", "明亮轻快，节奏照素材走", "vivid", "fade"),
+    ("美食", "自动配风格 · 节奏照素材", "暖色近景，突出食物质感", "warm", "fade"),
+    ("日常 Vlog", "自动配风格 · 节奏照素材", "自然清新，像随手记录", "soft", "fade"),
+    ("AI / 软件教学", "瑞士编辑 · 节奏照素材", "干净利落，步骤清楚", "none", "none"),
+    ("开箱 · 3C", "科技规格 · 节奏照素材", "冷色锐利，突出产品细节", "cool", "fade"),
+    ("宠物 · 生态", "自动配风格 · 节奏照素材", "柔和温暖，留住可爱瞬间", "soft", "fade"),
+    ("Podcast · 访谈", "访谈金句 · 节奏照素材", "突出人声，金句优先", "none", "none"),
+    ("游戏", "竞技场 · 节奏照素材", "快节奏卡点，高光优先", "vivid", "fade"),
+    ("知识 · 说书", "干货条理 · 节奏照素材", "条理清楚，重点字幕", "none", "none"),
+    ("品牌 · 宣传", "高级感 · 节奏照素材", "克制高级，卖点优先", "soft", "fade"),
+    ("音乐 MV", "卡点律动 · 节奏照素材", "按节拍切镜头", "vivid", "fade"),
+    ("DIY · 手作", "过程治愈 · 节奏照素材", "过程完整，节奏舒缓", "warm", "fade"),
+    ("综艺", "笑点密集 · 节奏照素材", "笑点和反应优先", "vivid", "fade"),
+]
+
+class AiAssistantDialog(GlassDialog):
+    """连接 AI 助手：选主题→复制给 AI 的第一句话→一键准备好连接文件。"""
+    def __init__(self, win):
+        super().__init__(win); self.win = win; self.theme = "还没想好"
+        self.setWindowTitle("连接 AI 助手"); self.resize(680, 620)
+        lay = QVBoxLayout(self); lay.setContentsMargins(28, 22, 28, 22); lay.setSpacing(12)
+        t = QLabel("连接 AI 助手"); t.setAlignment(Qt.AlignCenter)
+        t.setStyleSheet("font-size:26px;font-weight:bold;color:#14365e;"); lay.addWidget(t)
+        lay.addWidget(QLabel("1. 这次的主题（选了，AI 就不用再问）"))
+        grid = QGridLayout(); self._theme_btns = {}
+        names = ["还没想好"] + [x[0] for x in THEMES]
+        for i, name in enumerate(names):
+            b = QPushButton(name); b.setCheckable(True); b.setObjectName("catBtn")
+            b.clicked.connect(lambda _, n=name: self._pick(n))
+            grid.addWidget(b, i // 4, i % 4); self._theme_btns[name] = b
+        lay.addLayout(grid); self._pick("还没想好")
+        lay.addWidget(QLabel("2. 长度、配乐和更多在主题页和工作台里调，AI 会照你选的样子剪。"))
+        copy_btn = QPushButton("复制给 AI 的第一句话"); copy_btn.setObjectName("loginBtn")
+        copy_btn.setMinimumHeight(50); copy_btn.clicked.connect(self._copy_first)
+        lay.addWidget(copy_btn)
+        lay.addWidget(QLabel("打开刚连好的 AI 对话，把刚复制的指令粘贴到消息输入框。"))
+        connect_btn = QPushButton("一键连好全部"); connect_btn.setObjectName("loginBtn")
+        connect_btn.setMinimumHeight(50); connect_btn.clicked.connect(self._connect_all)
+        lay.addWidget(connect_btn)
+        self.status = QLabel("Claude Desktop / Codex 等 AI 助手：点上面一键准备好，"
+                             "把复制的话粘过去就能开始。")
+        self.status.setWordWrap(True); lay.addWidget(self.status)
+        done = QPushButton("完成"); done.clicked.connect(self.accept); lay.addWidget(done)
+    def _pick(self, name):
+        self.theme = name
+        for n, b in self._theme_btns.items(): b.setChecked(n == name)
+    def _first_sentence(self):
+        items = getattr(self.win, "items", []) or []
+        names = "、".join(os.path.basename(x.get("path", "")) for x in items[:8]) or "我接下来给你的影片"
+        ratio = getattr(self.win, "home_ratio", "9:16")
+        return (f"请帮我剪一条{ratio}的影片，主题是「{self.theme}」。素材：{names}。"
+                "请先看素材内容，挑高光片段，按主题风格排顺序、配字幕和音乐，"
+                "成品时长适中，导出后告诉我文件位置。")
+    def _copy_first(self):
+        QApplication.clipboard().setText(self._first_sentence())
+        self.status.setText("已复制。打开 AI 对话粘贴发送即可。")
+    def _connect_all(self):
+        try:
+            folder = BASE_DIR / "AI作品"; folder.mkdir(parents=True, exist_ok=True)
+            (folder / "给AI的指令.txt").write_text(self._first_sentence(), encoding="utf-8")
+            QApplication.clipboard().setText(self._first_sentence())
+            self.status.setText(f"已连好准备：指令已复制，连接文件在 {folder}。"
+                                "打开 Claude Desktop / Codex，把话粘过去，完全关掉再打开它就会看到。")
+        except OSError as e:
+            self.status.setText(f"准备失败：{e}")
+
+class HomePage(QWidget):
+    """登录后第一呈现（图三）：选竖/横、长片切短片、自动剪辑、拖拽、自己剪/作品/封面/AI。"""
+    def __init__(self, win):
+        super().__init__(win); self.win = win; self.setAcceptDrops(True)
+        lay = QVBoxLayout(self); lay.setContentsMargins(36, 20, 36, 24); lay.setSpacing(14)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("AI批量混剪"))
+        top.addStretch()
+        self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True); self.simple_btn.setObjectName("catBtn")
+        self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True); self.full_btn.setObjectName("catBtn")
+        self.simple_btn.setToolTip("简单模式：上手快、处理快")
+        self.full_btn.setToolTip("完整模式：专业剪辑全开，处理耗时比较长")
+        self.simple_btn.clicked.connect(lambda: win.apply_ui_mode("simple"))
+        self.full_btn.clicked.connect(lambda: win.apply_ui_mode("full"))
+        top.addWidget(self.simple_btn); top.addWidget(self.full_btn)
+        settings = QPushButton("设定"); settings.clicked.connect(lambda: SettingsDialog(win).exec())
+        top.addWidget(settings); lay.addLayout(top)
+        title = QLabel("把影片进来，我帮你剪好"); title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size:34px;font-weight:bold;color:#14365e;"); lay.addWidget(title)
+        sub = QLabel("要做哪一种影片？（可以不选，会照影片的方向）"); sub.setAlignment(Qt.AlignCenter)
+        sub.setStyleSheet("font-size:18px;color:#1d3a5f;"); lay.addWidget(sub)
+        cards = QHBoxLayout(); cards.setSpacing(18)
+        self.ratio_btns = {}
+        for ratio, name, desc, icon in [("9:16", "竖的短视频", "拿手机直着看", "▯ ▶"),
+                                        ("16:9", "横的影片", "在电脑、电视上看", "▭ ▶")]:
+            b = QPushButton(f"{icon}\n{name}\n{desc}"); b.setCheckable(True)
+            b.setObjectName("cardBtn"); b.setMinimumHeight(180)
+            b.setStyleSheet("font-size:22px;font-weight:bold;")
+            b.clicked.connect(lambda _, r=ratio: win.set_home_ratio(r))
+            cards.addWidget(b); self.ratio_btns[ratio] = b
+        lay.addLayout(cards)
+        self.summary = QLabel("还没有影片：把影片或文件夹拖进来，或点「自动剪辑」选择素材。")
+        self.summary.setWordWrap(True); self.summary.setAlignment(Qt.AlignCenter); lay.addWidget(self.summary)
+        long_btn = QPushButton("长片切短片\n把一支横的长片，挑出精彩段落做成几支竖的短视频")
+        long_btn.setObjectName("cardBtn"); long_btn.setMinimumHeight(72)
+        long_btn.clicked.connect(win.home_long_to_short); lay.addWidget(long_btn)
+        auto = QPushButton("✦ 自动剪辑"); auto.setObjectName("loginBtn"); auto.setMinimumHeight(64)
+        auto.setStyleSheet("font-size:24px;font-weight:bold;")
+        auto.clicked.connect(win.home_auto_edit); lay.addWidget(auto)
+        tip = QLabel("选好影片就自动剪好，不用 AI，也不用另外装东西。\n"
+                     "也可以把影片或整个文件夹拖进这个窗口。好几支影片会照拍摄时间排好。")
+        tip.setAlignment(Qt.AlignCenter); tip.setWordWrap(True); lay.addWidget(tip)
+        row = QHBoxLayout(); row.addStretch()
+        for text, fn in [("✂ 我想自己剪", win.show_workbench),
+                         ("打开之前的作品", win.open_out),
+                         ("做封面", win.home_cover)]:
+            b = QPushButton(text); b.setFlat(True); b.clicked.connect(fn); row.addWidget(b)
+        row.addStretch(); lay.addLayout(row)
+        ai = QPushButton("让 AI 帮我剪片\n用 Claude Code 或 Codex，说一句话就帮你剪。  →")
+        ai.setObjectName("cardBtn"); ai.setMinimumHeight(76)
+        ai.clicked.connect(lambda: AiAssistantDialog(win).exec()); lay.addWidget(ai)
+    def paintEvent(self, event):
+        painter = QPainter(self); paint_glass_bg(self, painter); super().paintEvent(event)
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls(): event.acceptProposedAction()
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if paths: self.win.import_paths(paths)
+    def refresh(self):
+        mode = getattr(self.win, "ui_mode", "simple")
+        self.simple_btn.setChecked(mode == "simple"); self.full_btn.setChecked(mode == "full")
+        for r, b in self.ratio_btns.items(): b.setChecked(r == getattr(self.win, "home_ratio", "9:16"))
+        items = getattr(self.win, "items", []) or []
+        if items:
+            total = sum(float(x.get("duration") or 0) for x in items)
+            names = "\n".join(f"{i+1}. {os.path.basename(x.get('path',''))}  {float(x.get('duration') or 0):.0f}秒"
+                              for i, x in enumerate(items[:6]))
+            self.summary.setText(f"你的影片：{len(items)} 支，会照这个顺序剪成一支（共 {total:.0f} 秒）\n{names}")
+        else:
+            self.summary.setText("还没有影片：把影片或文件夹拖进来，或点「自动剪辑」选择素材。")
+
+class ThemePage(QWidget):
+    """挑样子主题页（图一）：左侧主题卡，右侧风格预览与开剪。"""
+    def __init__(self, win):
+        super().__init__(win); self.win = win; self.setAcceptDrops(True)
+        lay = QVBoxLayout(self); lay.setContentsMargins(30, 18, 30, 22); lay.setSpacing(12)
+        top = QHBoxLayout()
+        back = QPushButton("← 上一步"); back.clicked.connect(win.show_home); top.addWidget(back)
+        top.addStretch()
+        self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True); self.simple_btn.setObjectName("catBtn")
+        self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True); self.full_btn.setObjectName("catBtn")
+        self.simple_btn.clicked.connect(lambda: win.apply_ui_mode("simple"))
+        self.full_btn.clicked.connect(lambda: win.apply_ui_mode("full"))
+        top.addWidget(self.simple_btn); top.addWidget(self.full_btn)
+        settings = QPushButton("设定"); settings.clicked.connect(lambda: SettingsDialog(win).exec())
+        top.addWidget(settings); lay.addLayout(top)
+        self.summary = QLabel(); self.summary.setWordWrap(True); lay.addWidget(self.summary)
+        title = QLabel("挑一个样子，按开剪"); title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size:32px;font-weight:bold;color:#14365e;"); lay.addWidget(title)
+        sub = QLabel("点一下卡片选主题，再按「用这个样子开剪」。"); sub.setAlignment(Qt.AlignCenter); lay.addWidget(sub)
+        body = QHBoxLayout(); body.setSpacing(18)
+        grid_box = QWidget(); grid = QGridLayout(grid_box); grid.setSpacing(10)
+        self.theme_btns = {}
+        for i, (name, desc, _style, _c, _t) in enumerate(THEMES):
+            b = QPushButton(f"{name}\n{desc}"); b.setCheckable(True); b.setObjectName("cardBtn")
+            b.setMinimumHeight(76)
+            b.clicked.connect(lambda _, n=name: win.set_home_theme(n))
+            grid.addWidget(b, i // 3, i % 3); self.theme_btns[name] = b
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(grid_box)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background: transparent;")
+        body.addWidget(scroll, 3)
+        side = QFrame(); side.setObjectName("glassCard"); side.setMinimumWidth(340)
+        sl = QVBoxLayout(side); sl.setContentsMargins(22, 18, 22, 18); sl.setSpacing(10)
+        self.preview = QLabel("还没有样片\n看你的影片，自动判断怎么剪")
+        self.preview.setAlignment(Qt.AlignCenter); self.preview.setMinimumHeight(150)
+        self.preview.setStyleSheet("border:2px dashed #7aa7d9;border-radius:16px;font-size:18px;")
+        sl.addWidget(self.preview)
+        self.theme_name = QLabel(); self.theme_name.setStyleSheet("font-size:24px;font-weight:bold;color:#14365e;")
+        sl.addWidget(self.theme_name)
+        self.theme_style = QLabel(); self.theme_style.setWordWrap(True); sl.addWidget(self.theme_style)
+        sl.addWidget(QLabel("换个风格"))
+        self.tpl_btn = QPushButton("照影片决定（预设）"); self.tpl_btn.setCheckable(True); self.tpl_btn.setObjectName("catBtn")
+        self.notpl_btn = QPushButton("不要模板（干净）"); self.notpl_btn.setCheckable(True); self.notpl_btn.setObjectName("catBtn")
+        self.tpl_btn.clicked.connect(lambda: win.set_home_template(True))
+        self.notpl_btn.clicked.connect(lambda: win.set_home_template(False))
+        sl.addWidget(self.tpl_btn); sl.addWidget(self.notpl_btn)
+        sl.addWidget(QLabel("开头一句话（可不写）："))
+        self.opening = QLineEdit(); self.opening.setPlaceholderText("不写就照影片内容自动开头")
+        sl.addWidget(self.opening)
+        sl.addWidget(QLabel("影片长度："))
+        self.length = QComboBox()
+        for label, lo, hi in [("短一点（约30秒）", 25, 40), ("适中（约1分钟）", 50, 75),
+                              ("长一点（约2分钟）", 100, 140)]:
+            self.length.addItem(label, (lo, hi))
+        self.length.setCurrentIndex(1); sl.addWidget(self.length)
+        go = QPushButton("▶ 用这个样子开剪"); go.setObjectName("loginBtn"); go.setMinimumHeight(58)
+        go.setStyleSheet("font-size:22px;font-weight:bold;")
+        go.clicked.connect(win.home_start_theme_edit); sl.addWidget(go)
+        body.addWidget(side, 2); lay.addLayout(body, 1)
+    def paintEvent(self, event):
+        painter = QPainter(self); paint_glass_bg(self, painter); super().paintEvent(event)
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls(): event.acceptProposedAction()
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if paths: self.win.import_paths(paths)
+    def refresh(self):
+        mode = getattr(self.win, "ui_mode", "simple")
+        self.simple_btn.setChecked(mode == "simple"); self.full_btn.setChecked(mode == "full")
+        theme = getattr(self.win, "home_theme", THEMES[0][0])
+        for n, b in self.theme_btns.items(): b.setChecked(n == theme)
+        row = next((x for x in THEMES if x[0] == theme), THEMES[0])
+        self.theme_name.setText(row[0]); self.theme_style.setText(f"风格：{row[2]}")
+        use_tpl = getattr(self.win, "home_template", True)
+        self.tpl_btn.setChecked(use_tpl); self.notpl_btn.setChecked(not use_tpl)
+        items = getattr(self.win, "items", []) or []
+        if items:
+            total = sum(float(x.get("duration") or 0) for x in items)
+            names = "；".join(f"{i+1}. {os.path.basename(x.get('path',''))}" for i, x in enumerate(items[:4]))
+            self.summary.setText(f"你的影片：{len(items)} 支，会照这个顺序剪成一支（共 {total:.0f} 秒）　{names}")
+            self.preview.setText(f"已选 {len(items)} 支影片\n{os.path.basename(items[0].get('path',''))}\n按「{row[0]}」样子剪")
+        else:
+            self.summary.setText("还没有影片：把影片拖进来，或回上一步点自动剪辑选择素材。")
+            self.preview.setText("还没有样片\n看你的影片，自动判断怎么剪")
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -2481,14 +3453,20 @@ class Main(QMainWindow):
         self._lic_locked = False
         self._lic_lock_reason = ""
         self._lic_prompting = False
-        self.build()
-        # 启动后异步检测更新，不卡界面；失败静默跳过
-        QTimer.singleShot(800, lambda: self.check_update(manual=False))
+        self._lic_verified = False  # 本机卡密验证通过（或手动登录成功）后才进主界面
+        self._enter_callback = None  # 首次进主界面回调：模型/教学/更新检查
+        self._entered_main = False
+        self._login_check_worker = None
+        self.home_ratio = "9:16"; self.home_theme = THEMES[0][0]; self.home_template = True
+        self._shortcuts = {}; self._shortcut_actions = {}
+        self.build()  # 先停在登录页（stack 0 页），验证通过再切主界面
+        # 更新检查/模型/教学等登录成功进主界面后由回调触发，登录页不打扰
         # 卡密到期监控：每分钟刷新剩余显示，每30分钟后台校验一次
         self._lic_warned = set()
         self._lic_worker = None
         self._lic_tick_timer = QTimer(self); self._lic_tick_timer.timeout.connect(self._refresh_lic_label); self._lic_tick_timer.start(60000)
         self._lic_check_timer = QTimer(self); self._lic_check_timer.timeout.connect(self._lic_periodic_check); self._lic_check_timer.start(30 * 60 * 1000)
+        self._set_lic_locked(True, "", prompt=False)  # 验证前主界面功能先锁住，停在登录页
         self._refresh_lic_label()  # 标题栏立刻带上卡密到期提醒，不等第一分钟
     def check_update(self, manual=False):
         if self._update_worker is not None and self._update_worker.isRunning():
@@ -2541,7 +3519,14 @@ class Main(QMainWindow):
             QApplication.quit()  # 强制更新关弹窗等于退出
     def build(self):
         root = GlassWidget(); self.setCentralWidget(root)
-        lay = QVBoxLayout(root)
+        root_lay = QVBoxLayout(root); root_lay.setContentsMargins(0, 0, 0, 0)
+        self.stack = QStackedWidget(); root_lay.addWidget(self.stack)
+        self.login_page = LoginPage(self); self.stack.addWidget(self.login_page)  # 0 页：卡密登录
+        self.home_page = HomePage(self); self.stack.addWidget(self.home_page)  # 1 页：图三选择页（登录后第一呈现）
+        self.theme_page = ThemePage(self); self.stack.addWidget(self.theme_page)  # 2 页：图一挑样子
+        self.main_page = QWidget(); self.stack.addWidget(self.main_page)  # 3 页：原工作台
+        lay = QVBoxLayout(self.main_page)
+        self.stack.setCurrentIndex(0)
         top = QHBoxLayout(); top.setSpacing(12)
         # 吉祥物头像：圆形裁切 + 呼吸浮动动画（只动位置，不卡界面）
         mascot_box = QWidget(); mascot_box.setFixedSize(64, 64)
@@ -2566,6 +3551,7 @@ class Main(QMainWindow):
         self._mascot_anim.finished.connect(_flip)
         self._mascot_anim.start()
         top.addWidget(mascot_box)
+        home_btn = QPushButton("← 首页"); home_btn.clicked.connect(self.show_home); top.addWidget(home_btn)
         # 顶部标题文字已删（标题栏已有软件名+卡密到期），只留头像
         top.addStretch()
         self.update_btn = QPushButton("检查更新")
@@ -2575,11 +3561,16 @@ class Main(QMainWindow):
         self.tutorial_btn.clicked.connect(lambda: self.start_tutorial(force=True))
         top.addWidget(self.tutorial_btn)
         self.simple_btn = QPushButton("简单"); self.simple_btn.setCheckable(True)
+        self.simple_btn.setToolTip("简单模式：只显示常用功能，上手快、处理快，适合日常批量混剪")
         self.full_btn = QPushButton("完整"); self.full_btn.setCheckable(True)
+        self.full_btn.setToolTip("完整模式：全部专业剪辑工具都打开，功能多、参数多，处理耗时比较长，适合精细剪辑")
         for b, m in [(self.simple_btn, "simple"), (self.full_btn, "full")]:
             b.setObjectName("catBtn")
             b.clicked.connect(lambda _, mode=m: self.apply_ui_mode(mode))
             top.addWidget(b)
+        self.mode_note = QLabel(); self.mode_note.setWordWrap(True)
+        self.mode_note.setMaximumWidth(380)
+        top.addWidget(self.mode_note)
         self.settings_btn = QPushButton("设定")
         self.settings_btn.clicked.connect(lambda: SettingsDialog(self).exec())
         top.addWidget(self.settings_btn)
@@ -2705,13 +3696,180 @@ class Main(QMainWindow):
         lay.addLayout(bottom)
         self.ui_mode = load_ui_mode()
         self.apply_ui_mode(self.ui_mode)
-        QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.pick_folder)
-        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(lambda: None if self._lic_guard() else TimelineDialog(self).exec())
-        QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self.start_export)
-        QShortcut(QKeySequence("Escape"), self).activated.connect(self.stop_work)
+        # 主窗口快捷键注册表：动作固定，按 SHORTCUT_PRESETS 绑定按键，设定页切换立刻生效
+        self._shortcuts = {}
+        self._shortcut_actions = {
+            "import": self.pick_folder,
+            "timeline": lambda: None if self._lic_guard() else TimelineDialog(self).exec(),
+            "export": self.start_export,
+            "stop": self.stop_work,
+        }
         for _i, (_n, _c) in enumerate(CATS[:7]):
-            QShortcut(QKeySequence(f"Ctrl+{_i+1}"), self).activated.connect(
-                lambda c=_c: self.set_cat(c))
+            self._shortcut_actions[f"cat{_i+1}"] = (lambda c=_c: self.set_cat(c))
+        self.apply_shortcut_preset(load_prefs().get("shortcut_preset", "editkin"))
+    def apply_shortcut_preset(self, key):
+        """按预设重绑主窗口快捷键（Cmd 在 Windows 上绑 Ctrl）；已注册的只换按键不重复连接。"""
+        if key not in SHORTCUT_PRESETS:
+            key = "editkin"
+        mapping = SHORTCUT_PRESETS[key][1]
+        if not hasattr(self, "_shortcuts"):
+            self._shortcuts = {}
+        for action, seq in mapping.items():
+            fn = getattr(self, "_shortcut_actions", {}).get(action)
+            if fn is None:
+                continue
+            seq = str(seq).replace("Cmd+", "Ctrl+").replace("Meta+", "Ctrl+")
+            sc = self._shortcuts.get(action)
+            if sc is None:
+                sc = QShortcut(QKeySequence(seq), self); self._shortcuts[action] = sc
+                sc.activated.connect(fn)
+            else:
+                sc.setKey(QKeySequence(seq))
+            sc.setEnabled(True)
+        for action, sc in self._shortcuts.items():
+            if action not in mapping:
+                sc.setEnabled(False)  # 预设里没有的旧动作禁用，不留残留绑定
+        self._shortcut_preset = key
+    # ---------------- 登录页 / 主界面切换 ----------------
+    def show_login(self, msg=""):
+        self._lic_verified = False
+        if msg:
+            self._lic_lock_reason = msg
+        if hasattr(self, "stack"):
+            self.stack.setCurrentIndex(0)
+        if hasattr(self, "login_page"):
+            self.login_page.refresh_saved()
+            if msg:
+                self.login_page.set_message(msg)
+    def show_main(self):
+        self._lic_verified = True
+        if hasattr(self, "stack"):
+            self.stack.setCurrentIndex(1)  # 登录后第一呈现是图三选择页，不是旧工作台
+        self._set_lic_locked(False)
+        self._refresh_lic_label()  # 若刚好到期会立刻锁回登录页，下面回调就不再触发
+        if hasattr(self, "home_page"):
+            self.home_page.refresh()
+        if (self._lic_verified and self.stack.currentIndex() == 1
+                and not self._entered_main and self._enter_callback is not None):
+            self._entered_main = True
+            self._enter_callback()
+    def show_home(self):
+        if self._lic_guard(): return
+        self.stack.setCurrentIndex(1); self.home_page.refresh()
+    def show_theme(self):
+        if self._lic_guard(): return
+        self.stack.setCurrentIndex(2); self.theme_page.refresh()
+    def show_workbench(self):
+        if self._lic_guard(): return
+        self.stack.setCurrentIndex(3)
+    def set_home_ratio(self, ratio):
+        self.home_ratio = ratio
+        idx = self.ratio.findText(ratio)
+        if idx >= 0: self.ratio.setCurrentIndex(idx)
+        self.home_page.refresh()
+    def set_home_theme(self, name):
+        self.home_theme = name; self.theme_page.refresh()
+    def set_home_template(self, use_template):
+        self.home_template = bool(use_template); self.theme_page.refresh()
+    def import_paths(self, paths):
+        """拖拽/选择导入：文件夹走原扫描，文件逐个探测时长后加入素材列表。"""
+        if self._lic_guard(): return
+        folders = [p for p in paths if os.path.isdir(p)]
+        files = [p for p in paths if os.path.isfile(p)]
+        if folders and not files:
+            self.folder_edit.setText(folders[0]); self.log("正在导入素材…")
+            self.worker = Worker("scan", folders[0], "导入")
+            self.worker.done.connect(self.scan_done); self.worker.failed.connect(self.failed)
+            self.worker.start(); return
+        exts = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".jpg", ".jpeg", ".png", ".webp"}
+        files = [p for p in files if Path(p).suffix.lower() in exts]
+        if not files:
+            QMessageBox.warning(self, "提示", "拖进来的不是影片或图片文件"); return
+        files.sort(key=lambda p: os.path.getmtime(p))  # 照拍摄/修改时间排好
+        def _probe_all():
+            out = []
+            for p in files:
+                try: out.append(core.probe(p))
+                except Exception: out.append({"path": p, "name": os.path.basename(p), "duration": 5.0})
+            return out
+        worker = _FnWorker(_probe_all); self._import_worker = worker
+        worker.done.connect(self.scan_done)
+        worker.failed.connect(lambda e: QMessageBox.warning(self, "导入失败", str(e)))
+        worker.start()
+    def _ensure_items_then(self, fn):
+        if self.items:
+            fn(); return
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "选择影片（可多选）", "",
+            "影片和图片 (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.jpg *.jpeg *.png *.webp);;所有文件 (*)")
+        if not files:
+            folder = QFileDialog.getExistingDirectory(self, "或选择素材文件夹")
+            if folder: files = [folder]
+        if files:
+            self._after_import = fn; self.import_paths(files)
+    def home_auto_edit(self):
+        if self._lic_guard(): return
+        self._ensure_items_then(self.show_theme)
+    def home_long_to_short(self):
+        if self._lic_guard(): return
+        self.set_home_ratio("9:16")
+        def _go():
+            self.show_workbench(); self.set_func("op", "auto_highlight", "长视频切片")
+        self._ensure_items_then(_go)
+    def home_cover(self):
+        if self._lic_guard(): return
+        def _go():
+            self.show_workbench(); self.set_func("op", "cover_make", "封面制作")
+        self._ensure_items_then(_go)
+    def home_start_theme_edit(self):
+        if self._lic_guard(): return
+        def _go():
+            row = next((x for x in THEMES if x[0] == self.home_theme), THEMES[0])
+            self.set_home_ratio(self.home_ratio)
+            lo, hi = self.theme_page.length.currentData()
+            self.total_min.setValue(lo); self.total_max.setValue(hi)
+            opening = self.theme_page.opening.text().strip()
+            if opening: self.subtitle.setText(opening)
+            if self.home_template:
+                ci = self.color.findData(row[3])
+                if ci >= 0: self.color.setCurrentIndex(ci)
+                ti = self.transition.findData(row[4])
+                if ti >= 0: self.transition.setCurrentIndex(ti)
+            else:
+                ci = self.color.findData("none")
+                if ci >= 0: self.color.setCurrentIndex(ci)
+                ti = self.transition.findData("none")
+                if ti >= 0: self.transition.setCurrentIndex(ti)
+            self.kind, self.value, self.opname = "mode", "batch_mix", f"{row[0]}自动剪辑"
+            self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData("batch_mix")))
+            self.show_workbench()
+            self.log(f"按「{row[0]}」样子开剪（{self.home_ratio}，{lo}-{hi}秒）")
+            self.start_export()
+        self._ensure_items_then(_go)
+    def on_login_success(self, info=None):
+        self._lic_warned.clear()
+        self.show_main()
+    def begin_license_check(self, callback=None):
+        """启动停登录页，后台验证本机卡：有效进主界面并回调（模型/教学/更新检查），无效/到期留登录页显示原因。"""
+        if callback is not None:
+            self._enter_callback = callback
+        self.show_login("正在验证本机卡密，请稍候…")
+        if self._login_check_worker is not None and self._login_check_worker.isRunning():
+            return
+        self.login_page.set_busy(True)
+        worker = _FnWorker(check_license_status); self._login_check_worker = worker
+        worker.done.connect(self._on_begin_license_check)
+        worker.failed.connect(lambda e: self._on_begin_license_check((False, f"卡密验证失败：{e}，请重试或重新输入卡密登录。", {})))
+        worker.start()
+    def _on_begin_license_check(self, result):
+        self.login_page.set_busy(False)
+        ok, msg, _info = result if isinstance(result, tuple) and len(result) == 3 else (False, str(result), {})
+        if ok:
+            self.show_main()
+            if msg:  # 离线宽限等提示进主界面后留在状态栏/日志，不弹窗打扰
+                self.status_label.setText(msg); self.log(msg)
+        else:
+            self._set_lic_locked(True, msg or "卡密验证未通过，请输入卡密登录。", prompt=False)
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Wheel and isinstance(obj, (QSpinBox, QDoubleSpinBox, QComboBox)) and not obj.hasFocus():
             event.ignore(); return True
@@ -2755,6 +3913,12 @@ class Main(QMainWindow):
         self.ui_mode = mode; save_ui_mode(mode)
         self.simple_btn.setChecked(mode == "simple")
         self.full_btn.setChecked(mode == "full")
+        if hasattr(self, "mode_note"):
+            self.mode_note.setText(
+                "简单模式：只显示常用功能，上手快、处理快" if mode == "simple" else
+                "完整模式：专业剪辑工具全开，功能多、参数多，处理耗时比较长")
+        if hasattr(self, "home_page"): self.home_page.refresh()
+        if hasattr(self, "theme_page"): self.theme_page.refresh()
         simple = mode == "simple"
         self.right_panel.setVisible(not simple)
         for _cat, b in self.cat_btns:
@@ -2766,6 +3930,7 @@ class Main(QMainWindow):
             return
         if not force and tutorial_done():
             return
+        self.show_workbench()  # 教学高亮的是工作台控件，先切过去
         self._tutorial = TutorialOverlay(self)
         self._tutorial.finished.connect(lambda: setattr(self, "_tutorial", None))
         self._tutorial.show_step(0)
@@ -2791,8 +3956,8 @@ class Main(QMainWindow):
         rem = info["remaining_seconds"]
         return rem is not None and rem <= 0
     def _lic_guard(self):
-        """已锁定时拦截功能入口并弹续费；返回 True 表示已拦截。"""
-        if not getattr(self, "_lic_locked", False):
+        """未登录/已锁定时拦截功能入口并回登录页；返回 True 表示已拦截。"""
+        if not getattr(self, "_lic_locked", False) and getattr(self, "_lic_verified", False):
             return False
         self._prompt_lic_locked()
         return True
@@ -2803,6 +3968,7 @@ class Main(QMainWindow):
             "go_btn", "stop_btn", "unbind_btn", "open_out_btn")]
         ws += [b for _c, b in getattr(self, "cat_btns", [])]
         ws += list(getattr(self, "card_btns", {}).values())
+        ws += [getattr(self, "home_page", None), getattr(self, "theme_page", None)]
         return [w for w in ws if w is not None]
     def _set_lic_locked(self, locked, reason="", prompt=True):
         was = getattr(self, "_lic_locked", False)
@@ -2827,41 +3993,27 @@ class Main(QMainWindow):
         if locked:
             if getattr(self, "worker", None) is not None and self.worker.isRunning():
                 self.worker.request_stop()
-            # 关掉已打开的功能弹窗，续费/激活/更新弹窗保留
+            # 关掉已打开的功能弹窗，续费/更新弹窗保留
             if getattr(self, "_tutorial", None) is not None:
                 self._tutorial.close(); self._tutorial = None
             for w in QApplication.topLevelWidgets():
                 if isinstance(w, QDialog) and w.isVisible() and type(w).__name__ not in (
-                        "RenewDialog", "ActivationDialog", "UpdateDownloadDialog"):
+                        "RenewDialog", "UpdateDownloadDialog"):
                     w.reject()
             if hasattr(self, "status_label"):
-                self.status_label.setText("卡密已到期，功能已锁定，请续费")
-            if prompt and not was:
-                QTimer.singleShot(0, self._prompt_lic_locked)
+                self.status_label.setText(reason or self._lic_lock_reason or "请先登录卡密")
+            # 锁定一律回登录页显示原因，不再弹独立登录窗（prompt 参数保留兼容，行为已统一）
+            self.show_login(reason or self._lic_lock_reason)
     def _prompt_lic_locked(self):
-        if not self._lic_locked or self._lic_prompting:
+        if self._lic_prompting:
             return
         self._lic_prompting = True
         try:
-            box = QMessageBox(self); box.setWindowTitle("卡密已到期")
-            reason = self._lic_lock_reason or "卡密已到期，软件功能已锁定。"
-            box.setText(f"{reason}\n请续费或输入新卡密后继续使用；也可以检查更新或退出软件。")
-            b_new = box.addButton("立即续费 / 输入新卡密", QMessageBox.AcceptRole)
-            b_exit = box.addButton("退出软件", QMessageBox.RejectRole)
-            box.setDefaultButton(b_new)
-            box.exec()
-            if box.clickedButton() is b_exit:
-                QApplication.quit(); return
-            if box.clickedButton() is b_new:
-                self._renew_from_main()
+            self.show_login(self._lic_lock_reason or "请先登录卡密后再使用。")
         finally:
             self._lic_prompting = False
     def _renew_from_main(self):
-        if RenewDialog(self).exec() == QDialog.Accepted:
-            self._lic_warned.clear()
-            if not self._lic_expired_now():
-                self._set_lic_locked(False)
-            self._refresh_lic_label()
+        self.show_login("请输入续费的新卡密激活。")
     def _refresh_lic_label(self):
         try:
             info = license_info_from_state(load_state())
@@ -2882,15 +4034,19 @@ class Main(QMainWindow):
                 self.setWindowTitle(title)
             level = expiry_level(info["remaining_seconds"], info["permanent"])
             if level == "expired":
-                self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
-            elif self._lic_locked and not self._lic_expired_now():
-                self._set_lic_locked(False)
+                # 已在登录页锁着就不每分钟重复刷消息区，免得盖掉用户正在看的提示
+                if not self._lic_locked or self.stack.currentIndex() != 0:
+                    self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
+            elif self._lic_locked and self._lic_verified and not self._lic_expired_now():
+                self._set_lic_locked(False)  # 未验证通过（还停登录页）时不凭本地状态自动解锁
         except Exception as e:
             # 每分钟跑一次：只记第一次，避免 crash.log 被刷爆；锁定状态保持原样
             if not getattr(self, "_lic_tick_err_logged", False):
                 self._lic_tick_err_logged = True
                 _log_swallowed("lic_tick", e)
     def _lic_periodic_check(self):
+        if not lic_file().exists():
+            return  # 本机没登录卡密（停在登录页）不周期校验，免得刷掉登录页提示
         if getattr(self, "_lic_worker", None) is not None and self._lic_worker.isRunning():
             return
         self._lic_worker = _LicenseCheckWorker()
@@ -2906,7 +4062,7 @@ class Main(QMainWindow):
                 self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
                 return
             if self._lic_locked:
-                self._set_lic_locked(False)
+                self.show_main()  # 服务器校验通过：解锁并回主界面
             if level in ("warn3", "day", "hour") and level not in self._lic_warned:
                 self._lic_warned.add(level)
                 ExpiryWarnDialog(self, level, li).exec()
@@ -2929,15 +4085,26 @@ class Main(QMainWindow):
         if not key:
             QMessageBox.information(self, "信息", "本机没有已登录的卡密"); return
         if QMessageBox.question(self, "设备解绑", "解绑将扣除3600秒，解绑后可在新电脑重新输入同一卡密登录。确定解绑吗？") != QMessageBox.Yes: return
-        ok, info = license_core.unbind_key(key)
+        self.unbind_btn.setEnabled(False)
+        worker = _FnWorker(lambda: license_core.unbind_key(key)); self._unbind_worker = worker
+        worker.done.connect(self._device_unbind_done)
+        worker.failed.connect(lambda e: (self.unbind_btn.setEnabled(True),
+                                         QMessageBox.information(self, "信息", str(e))))
+        worker.start()
+    def _device_unbind_done(self, result):
+        ok, info = result if isinstance(result, tuple) and len(result) == 2 else (False, result)
         if not ok:
-            QMessageBox.information(self, "信息", str(info)); return
-        if f.exists(): f.unlink()
-        QMessageBox.information(self, "信息", f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0)}次）\n可在新电脑重新输入同一卡密登录")
-        self.close()
-        exp = check_license()
-        if exp:
-            w2 = Main(); w2.show(); self._w2 = w2
+            self.unbind_btn.setEnabled(True)
+            QMessageBox.information(self, "信息",
+                                    str(info.get("error") or info) if isinstance(info, dict) else str(info))
+            return
+        for p in (lic_file(), state_file()):
+            if p.exists(): p.unlink()
+        self.login_page.key_edit.clear(); self.login_page._key_cleared = True
+        msg = (f"已解绑（扣除3600秒，本月已解绑{info.get('unbind_count', 0) if isinstance(info, dict) else 0}次）"
+               "\n可在新电脑重新输入同一卡密登录")
+        self._set_lic_locked(True, msg, prompt=False)  # 解绑后回登录页，不关窗重开
+        QMessageBox.information(self, "信息", msg)
 
     def log(self, t):
         self.logw.append(t)
@@ -2961,6 +4128,10 @@ class Main(QMainWindow):
             dur = it.get("duration") or 0
             self.listw.addItem(f"{it.get('name') or os.path.basename(it.get('path',''))}　{dur:.1f}秒")
         self.log(f"导入完成：{len(items)} 条素材")
+        if hasattr(self, "home_page"): self.home_page.refresh()
+        if hasattr(self, "theme_page"): self.theme_page.refresh()
+        _after = getattr(self, "_after_import", None); self._after_import = None
+        if _after is not None and items: _after()
     def delete_selected(self):
         if self._lic_guard(): return
         rows = sorted({self.listw.row(i) for i in self.listw.selectedItems()}, reverse=True)
@@ -3002,6 +4173,9 @@ class Main(QMainWindow):
              "image_path": self.image_path.text().strip(), "srt_path": self.srt_path.text().strip(),
              "fill": "blur", "clarity_mode": "dynamic", "crf": 23, "bitrate_kbps": 5000, "grid_cols": 2,
              "freeze": 0, "fade": 0, "loop": 1}
+        _prefs = load_prefs()
+        o.update({"transition_seconds": _prefs["transition_seconds"], "photo_seconds": _prefs["photo_seconds"],
+                  "delete_fill_gap": _prefs["delete_fill_gap"]})
         o.update({"erchuang": True, "fx_sticker": True, "fx_sfx": True, "fx_speed": True,
                   "fx_zoom": True, "fx_pip": True, "fx_subtitle": True})
         for k, c in self.checks.items(): o[k] = c.isChecked()
@@ -3272,7 +4446,7 @@ class RenewDialog(GlassDialog):
     def __init__(self, parent=None):
         super().__init__(parent); self.setWindowTitle("续费"); self.resize(480, 300)
         lay = QVBoxLayout(self)
-        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold;color:#ffd98a")
+        title = QLabel("卡密续费"); title.setStyleSheet("font-size:22px;font-weight:bold;color:#14509e")
         lay.addWidget(title)
         contact = _buy_contact()
         lay.addWidget(QLabel(f"购买续费卡密请联系：{contact}" if contact else "请联系卖家购买续费卡密。"))
@@ -3283,9 +4457,12 @@ class RenewDialog(GlassDialog):
         b_new = QPushButton("输入新卡密"); b_new.setObjectName("loginBtn"); b_new.clicked.connect(self._new_key)
         row.addWidget(b_close); row.addWidget(b_new); lay.addLayout(row)
     def _new_key(self):
-        dlg = ActivationDialog("请输入续费的新卡密激活。")
-        if dlg.exec() == QDialog.Accepted:
-            self.accept()
+        w = self.parent()
+        while w is not None and not hasattr(w, "show_login"):
+            w = w.parent() if hasattr(w, "parent") else None
+        if w is not None:
+            w.show_login("请输入续费的新卡密激活。")
+        self.accept()
 
 class ExpiryWarnDialog(GlassDialog):
     """到期警告窗：剩余大字+到期时间+档位，知道了/立即续费。"""
@@ -3300,7 +4477,7 @@ class ExpiryWarnDialog(GlassDialog):
         else:
             head = "卡密快到期了"
         title = QLabel(head); title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size:24px;font-weight:bold;color:#ffd98a")
+        title.setStyleSheet("font-size:24px;font-weight:bold;color:#14509e")
         lay.addWidget(title)
         big = QLabel(f"剩余 {format_remaining(rem)}" if rem is not None else "")
         big.setAlignment(Qt.AlignCenter); big.setStyleSheet("font-size:36px;font-weight:bold")
@@ -3353,62 +4530,72 @@ def _exp_ts(v):
             return 0  # 解析不了按已过期处理（离线宽限不放行）
 
 def _offline_ok():
+    """离线宽限：本机记录 + 7天内成功校验过 + 未到期（永久卡也算），返回到期文案否则 None。"""
     st = load_state()
     if st.get("machine") != license_core.machine_code(): return None
-    exp = st.get("expires", "")
-    if _exp_ts(exp) <= time.time(): return None
-    return exp if time.time() - float(st.get("last_check") or 0) <= 7 * 86400 else None
+    try:
+        if time.time() - float(st.get("last_check") or 0) > 7 * 86400: return None
+    except (TypeError, ValueError):
+        return None
+    li = license_info_from_state(st)
+    if li["permanent"]: return "永久有效"
+    if li["remaining_seconds"] is not None and li["remaining_seconds"] > 0:
+        return li["expires"] or "已登录"
+    return None
+
+def check_license_status():
+    """只验证本机已保存卡密、不弹窗，返回 (ok, msg, info)；含离线宽限（宽限进入不刷新 last_check）。"""
+    f = lic_file()
+    if not f.exists():
+        return False, "本机还没有登录卡密，请输入卡密登录。", {}
+    try:
+        key = f.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        return False, f"本机卡密读取失败：{e}，请重新输入卡密登录。", {}
+    if not key:
+        return False, "本机还没有登录卡密，请输入卡密登录。", {}
+    ok, info = license_core.check_key(key)
+    info = info if isinstance(info, dict) else {"error": str(info)}
+    if ok:
+        _save_license_state(info)
+        li = license_info_from_state(load_state())
+        if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
+            return False, "卡密已到期，请输入续费的新卡密激活。", info
+        return True, "", info
+    err = str(info.get("error") or "卡密验证失败")
+    if any(k in err for k in ("连接不上", "未配置云验证", "云验证服务器", "网络", "超时")):
+        if _offline_ok():
+            return True, "网络连接不上，已按离线宽限进入（联网后会自动重新验证）。", load_state()
+        li = license_info_from_state(load_state())
+        if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
+            return False, "卡密已到期，请输入续费的新卡密激活。", info
+        return False, f"{err}。离线宽限已过或本机没有可用的登录记录，请联网后重试，或输入新卡密登录。", info
+    if "过期" in err or "到期" in err:
+        return False, "卡密已到期，请输入续费的新卡密激活。", info
+    return False, err, info
 
 def check_license():
-    f = lic_file(); msg = ""
-    if f.exists():
-        ok, info = license_core.check_key(f.read_text(encoding="utf-8").strip())
-        if ok:
-            _save_license_state(info)
-            li = license_info_from_state(load_state())
-            level = expiry_level(li["remaining_seconds"], li["permanent"])
-            if level == "expired":
-                msg = "卡密已到期，请输入续费的新卡密激活。"
-            else:
-                if level in ("warn3", "day", "hour"):
-                    ExpiryWarnDialog(None, level, li).exec()
-                return "永久有效" if li["permanent"] else (info.get("expires", "已登录") or "已登录")
-        else:
-            if "连接不上" in str(info):
-                off = _offline_ok()
-                if off:
-                    li = license_info_from_state(load_state())
-                    level = expiry_level(li["remaining_seconds"], li["permanent"])
-                    if level in ("warn3", "day", "hour"):
-                        ExpiryWarnDialog(None, level, li).exec()
-                    return off
-            err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
-            msg = "卡密已到期，请输入续费的新卡密激活。" if ("过期" in err or "到期" in err) else err
-    dlg = ActivationDialog(msg)
-    if dlg.exec() == QDialog.Accepted:
-        ok, info = license_core.check_key(lic_file().read_text(encoding="utf-8").strip())
-        if ok:
-            _save_license_state(info)
-            li = license_info_from_state(load_state())
-            if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
-                return None
-            return "永久有效" if info.get("permanent") else (info.get("expires", "已登录") or "已登录")
+    """兼容旧调用：只验证不弹窗，有效返回到期文案/永久有效，无效返回 None。"""
+    ok, _msg, info = check_license_status()
+    if not ok:
         return None
-    return None
+    if info.get("permanent"):
+        return "永久有效"
+    return info.get("expires") or "已登录"
 
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")  # 不用系统原生样式，避免 Windows 深色模式把底色染黑
     _pal = QPalette()
-    _pal.setColor(QPalette.Window, QColor("#5e0a12")); _pal.setColor(QPalette.WindowText, QColor("#ffe9c4"))
-    _pal.setColor(QPalette.Base, QColor("#5e0a12")); _pal.setColor(QPalette.AlternateBase, QColor("#6e0a16"))
-    _pal.setColor(QPalette.Text, QColor("#ffe9c4")); _pal.setColor(QPalette.Button, QColor("#8f1220"))
-    _pal.setColor(QPalette.PlaceholderText, QColor("#d9b878"))
-    _pal.setColor(QPalette.ButtonText, QColor("#ffe9c4")); _pal.setColor(QPalette.Highlight, QColor("#c0272d"))
-    _pal.setColor(QPalette.HighlightedText, QColor("#fff3d6"))
-    for _role, _c in [(QPalette.WindowText, "#ffe9c4"), (QPalette.Text, "#e6cf9f"),
-                      (QPalette.ButtonText, "#e6cf9f"), (QPalette.Base, "#54060f"),
-                      (QPalette.Button, "#54060f")]:
+    _pal.setColor(QPalette.Window, QColor("#a8c8e8")); _pal.setColor(QPalette.WindowText, QColor("#16324f"))
+    _pal.setColor(QPalette.Base, QColor("#f2f7fc")); _pal.setColor(QPalette.AlternateBase, QColor("#e1eefa"))
+    _pal.setColor(QPalette.Text, QColor("#1d3a5f")); _pal.setColor(QPalette.Button, QColor("#e8f0f8"))
+    _pal.setColor(QPalette.PlaceholderText, QColor("#4a6a8f"))
+    _pal.setColor(QPalette.ButtonText, QColor("#1d3a5f")); _pal.setColor(QPalette.Highlight, QColor("#2e7cd6"))
+    _pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    for _role, _c in [(QPalette.WindowText, "#7a94b5"), (QPalette.Text, "#7a94b5"),
+                      (QPalette.ButtonText, "#7a94b5"), (QPalette.Base, "#dce8f5"),
+                      (QPalette.Button, "#dce8f5")]:
         _pal.setColor(QPalette.Disabled, _role, QColor(_c))
     app.setPalette(_pal)
     app.setStyleSheet(SKIN_QSS)
@@ -3417,21 +4604,21 @@ def main():
     app.installEventFilter(_tb_filter)
     app._tb_filter = _tb_filter  # 防回收
     def _start_main():
-        if "--selftest" not in sys.argv:
-            exp = check_license()
-            if not exp:
-                app.quit(); return
-        w = Main(); app._main_win = w; w.show()
-        QTimer.singleShot(400, lambda: check_model_on_start(w))
-        QTimer.singleShot(900, lambda: w.start_tutorial())
+        w = Main(); app._main_win = w; w.show()  # 先开主窗口停在登录页，后台验证本机卡
         if "--selftest" in sys.argv:
+            w.show_main()  # 自测不验卡，直接进主界面
             items = core.scan(sys.argv[sys.argv.index("--selftest") + 1])
             w.scan_done(items)
             w.total_min.setValue(5); w.total_max.setValue(8); w.output_count.setValue(2)
             payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in items], "options": w.options()}
             files = core.do_export(payload)
             print("SELFTEST", [round(core.probe(f)["duration"], 2) for f in files])
-            app.quit()
+            app.quit(); return
+        def _on_enter_main():
+            QTimer.singleShot(400, lambda: check_model_on_start(w))
+            QTimer.singleShot(900, lambda: w.start_tutorial())
+            QTimer.singleShot(800, lambda: w.check_update(manual=False))
+        w.begin_license_check(_on_enter_main)
     _start_main()  # 打开直接进卡密登录/主界面，无启动特效
     sys.exit(app.exec())
 

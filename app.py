@@ -4957,6 +4957,386 @@ def op_rotate_flip(path, opts):
     print(f"旋转翻转：{mode}", flush=True)
     return _apply_vf(path, opts, vf, "rotate")
 
+# ================= GitHub 热门剪辑项目功能接入（原生实现） =================
+# 选型（2026-12-15 GitHub API 实查 star）：HyperFrames 105338 Apache-2.0、
+# OpenCut 100487 MIT、OpenMontage 88072 AGPL-3.0（只借鉴流水线思路，不抄代码）、
+# Remotion 79581（专有许可，只借鉴数据驱动思路）、LosslessCut 47109 GPL-2.0（不抄）、
+# Concat 27452 AGPL-3.0（不抄）、AutoClip 24205 MIT、Shotcut 15951 GPL-3.0（不抄）、
+# MoviePy 15314 MIT、auto-editor 6440 Unlicense、Kdenlive 6311 GPL-3.0（不抄）、
+# PySceneDetect 5834 BSD-3-Clause、Editly 5679 MIT。
+# 已有功能不重复做：静音剪除/字幕/转场/调色/时间轴/无损快剪/长视频切片等。
+# 本批补缺口：爆款切片包、静止画面剪除、工程清单导出、章节标记、画面示波器、数据批量模板。
+
+
+def op_viral_clips(path, opts):
+    """爆款切片包（AutoClip 式）：长视频按音量峰值+镜头密度+钩子/价格句打分，
+    切 output_count 条并按分排序，每条配封面图，附发布文案.txt（标题/评分/话题）。"""
+    info = probe(path); dur = info["duration"]
+    if dur < 6: raise ValueError("素材太短（不足6秒），切不出爆款片段")
+    count = max(1, min(20, int(float(opts.get("output_count") or 5))))
+    lo = max(5.0, float(opts.get("dur_min") or 15)); hi = max(lo, float(opts.get("dur_max") or 45))
+    hi = min(hi, dur); lo = min(lo, hi); target = (lo + hi) / 2
+    levels = _audio_levels(path)
+    cuts = []
+    try: cuts = scene_cuts(path)
+    except Exception: pass
+    sentences = []
+    try: sentences = asr_sentences(path, info)
+    except Exception: pass
+    def score(a, b):
+        vol = peak = 0.0
+        if levels:
+            seg = levels[int(a / 0.5):max(int(a / 0.5) + 1, int(b / 0.5))]
+            if seg: vol = sum(seg) / len(seg); peak = max(seg)
+        shot = sum(1 for c in cuts if a < c < b)
+        hook = sum(1 for s, e, t in sentences if s < b and e > a and (_is_hook(t) or _is_price(t)))
+        talk = sum(1 for s, e, t in sentences if s < b and e > a)
+        return vol * 40 + peak * 35 + min(shot, 10) * 1.2 + hook * 8 + min(talk, 8) * 0.8
+    cands = []
+    t = 0.0
+    while t + lo <= dur + 0.01:
+        b = min(dur, t + target); cands.append((score(t, b), round(t, 3), round(b, 3))); t += 2.0
+    if not cands: cands = [(score(0, dur), 0.0, dur)]
+    cands.sort(reverse=True); chosen = []
+    for sc, a, b in cands:
+        if any(not (b <= x[1] or a >= x[2]) for x in chosen): continue
+        chosen.append((sc, a, b))
+        if len(chosen) >= count: break
+    stamp = int(time.time()); files = []; lines = []
+    for i, (sc, a, b) in enumerate(chosen, 1):
+        title = ""
+        for s, e, tx in sentences:
+            if s < b and e > a and tx.strip():
+                title = _fix_caption_text(tx)[:28]; break
+        if not title: title = f"{Path(path).stem} 精彩片段{i}"
+        o = dict(opts); o["subtitle"] = title
+        out = OUT / f"{stamp}_viral_{i:02d}_score{int(round(sc))}.mp4"
+        export_segment(path, a, b, o, out); files.append(str(out))
+        cover = OUT / f"{stamp}_viral_{i:02d}_cover.jpg"
+        try:
+            run(["ffmpeg", "-y", "-ss", str(a + min(1.0, (b - a) / 4)), "-i", str(path),
+                 "-frames:v", "1", "-vf", ratio_filter(opts.get("ratio", "9:16")) +
+                 subtitle_filter(title, dict(opts, subpos="center", subsize=64)),
+                 "-q:v", "3", str(cover)])
+            files.append(str(cover))
+        except Exception as e:
+            print(f"封面{i}生成失败（不影响视频）：{e}", flush=True)
+        lines.append(f"第{i}条 评分{sc:.1f} {a:.1f}-{b:.1f}秒\n标题：{title}\n"
+                     f"文案：{title}，看到最后有惊喜！\n话题：#短视频 #精彩片段 #必看\n文件：{out.name}\n")
+        print(f"爆款切片{i}：评分{sc:.1f} {a:.1f}-{b:.1f}秒 {title}", flush=True)
+    txt = OUT / f"{stamp}_viral_发布文案.txt"
+    txt.write_text("\n".join(lines), encoding="utf-8"); files.append(str(txt))
+    return files
+
+def op_motion_cut(path, opts):
+    """静止画面剪除（auto-editor 式）：freezedetect 找静止段并剪掉，保留前后余量。"""
+    info = probe(path); dur = info["duration"]
+    try: freeze_sec = max(0.5, float(opts.get("param") or 2))
+    except Exception: freeze_sec = 2.0
+    r = subprocess.run([_ffmpeg_bin(), "-nostdin", "-i", str(path),
+                        "-vf", f"freezedetect=n=-60dB:d={freeze_sec}", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, timeout=900, creationflags=_NW, startupinfo=_SI)
+    frozen = []; start = None
+    for line in (r.stderr or "").splitlines():
+        m = re.search(r"freeze_start:\s*([\d.]+)", line)
+        if m: start = float(m.group(1))
+        m = re.search(r"freeze_end:\s*([\d.]+)", line)
+        if m and start is not None: frozen.append((start, float(m.group(1)))); start = None
+    if start is not None: frozen.append((start, dur))
+    margin = 0.3; keep = []; cur = 0.0
+    for a, b in frozen:
+        a2, b2 = a + margin, b - margin
+        if b2 - a2 < 0.5: continue
+        if a2 > cur + 0.2: keep.append((cur, a2))
+        cur = max(cur, b2)
+    if cur < dur - 0.2: keep.append((cur, dur))
+    if not frozen or not keep or len(keep) == 1 and keep[0][0] <= 0.01 and keep[0][1] >= dur - 0.01:
+        print("没检测到可剪的静止画面，原样导出", flush=True)
+        out = OUT / f"{int(time.time())}_motion_cut.mp4"
+        o = dict(opts); o["subtitle"] = ""
+        return [str(export_segment(path, 0, dur, o, out))]
+    pieces = []
+    for a, b in keep:
+        o = dict(opts); o["subtitle"] = ""
+        pieces.append(_seg(path, a, b, o, "motion"))
+    out = OUT / f"{int(time.time())}_motion_cut.mp4"
+    concat_files(pieces, out, opts)
+    print(f"静止画面剪除：剪掉{len(frozen)}段静止，保留{len(keep)}段，"
+          f"{dur:.1f}秒→{sum(b-a for a,b in keep):.1f}秒", flush=True)
+    return [str(out)]
+
+def _chapter_points(path, opts):
+    info = probe(path); dur = info["duration"]; pts = [0.0]
+    try: pts += [c for c in scene_cuts(path) if 1 < c < dur - 1]
+    except Exception: pass
+    if len(pts) < 3:
+        try:
+            for a, b in silence_intervals(path):
+                if 1 < b < dur - 1: pts.append(b)
+        except Exception: pass
+    pts = sorted(set(round(p, 3) for p in pts))
+    merged = []
+    for p in pts:
+        if not merged or p - merged[-1] >= 3: merged.append(p)
+    return info, merged[:100]
+
+def op_chapters(path, opts):
+    """章节标记（LosslessCut/PySceneDetect 式）：按镜头/停顿生成章节并嵌入MP4。"""
+    info, pts = _chapter_points(path, opts); dur = info["duration"]
+    meta = [";FFMETADATA1"]
+    for i, a in enumerate(pts):
+        b = pts[i + 1] if i + 1 < len(pts) else dur
+        meta += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={int(a*1000)}",
+                 f"END={int(b*1000)}", f"title=第{i+1}章 {int(a//60):02d}:{int(a%60):02d}"]
+    mf = TMP / _uniq("chapters", ".txt"); mf.write_text("\n".join(meta), encoding="utf-8")
+    stamp = int(time.time()); out = OUT / f"{stamp}_chapters.mp4"
+    run(["ffmpeg", "-y", "-i", str(path), "-i", str(mf), "-map_metadata", "1",
+         "-map_chapters", "1", "-c", "copy", "-movflags", "+faststart", str(out)])
+    txt = OUT / f"{stamp}_chapters.txt"
+    txt.write_text("\n".join(f"{int(a//60):02d}:{int(a%60):02d} 第{i+1}章"
+                             for i, a in enumerate(pts)), encoding="utf-8")
+    print(f"章节标记：共{len(pts)}章，已嵌入视频", flush=True)
+    return [str(out), str(txt)]
+
+def op_timeline_export(items, opts):
+    """导出工程清单（auto-editor/LosslessCut 式）：EDL+FCPXML+章节表，可导入剪辑软件。"""
+    if not items: raise ValueError("没有素材")
+    stamp = int(time.time()); rows = []; cursor = 0.0
+    for it in items:
+        info = probe(it["path"]); dur = info["duration"]
+        try: cuts = [0.0] + [c for c in scene_cuts(it["path"]) if 1 < c < dur - 1] + [dur]
+        except Exception: cuts = [0.0, dur]
+        for a, b in zip(cuts, cuts[1:]):
+            if b - a < 0.5: continue
+            rows.append((it["path"], a, b, cursor)); cursor += b - a
+    def tc(sec, fps=25):
+        f = int(round(sec * fps)); return (f"{f//(fps*3600):02d}:{f//(fps*60)%60:02d}:"
+                                            f"{f//fps%60:02d}:{f%fps:02d}")
+    edl = OUT / f"{stamp}_timeline.edl"
+    lines = ["TITLE: hunjian", "FCM: NON-DROP FRAME", ""]
+    for i, (p, a, b, cur) in enumerate(rows, 1):
+        lines += [f"{i:03d}  AX       V     C        {tc(a)} {tc(b)} {tc(cur)} {tc(cur+b-a)}",
+                  f"* FROM CLIP NAME: {Path(p).name}"]
+    edl.write_text("\n".join(lines), encoding="utf-8")
+    import xml.sax.saxutils as _sx
+    clips = []
+    for i, (p, a, b, cur) in enumerate(rows, 1):
+        clips.append(f'<asset-clip name="{_sx.escape(Path(p).stem)}" offset="{cur:.3f}s" '
+                     f'start="{a:.3f}s" duration="{b-a:.3f}s" src="file://{_sx.escape(str(Path(p).resolve()))}"/>')
+    fcpxml = OUT / f"{stamp}_timeline.fcpxml"
+    fcpxml.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<fcpxml version="1.10"><library>'
+                      f'<event name="hunjian"><project name="hunjian"><sequence duration="{cursor:.3f}s">'
+                      f'<spine>{"".join(clips)}</spine></sequence></project></event></library></fcpxml>',
+                      encoding="utf-8")
+    txt = OUT / f"{stamp}_timeline.txt"
+    txt.write_text("\n".join(f"{i}. {Path(p).name} {a:.2f}-{b:.2f}秒 → 时间轴{cur:.2f}秒"
+                             for i, (p, a, b, cur) in enumerate(rows, 1)), encoding="utf-8")
+    print(f"工程清单：{len(rows)}个片段，EDL/FCPXML/清单已导出", flush=True)
+    return [str(edl), str(fcpxml), str(txt)]
+
+def op_scopes(path, opts):
+    """画面示波器（Shotcut/Kdenlive 式，ffmpeg原生）：直方图/矢量图/波形监看。"""
+    mode = _preset(opts, "直方图")
+    scope = {"直方图": "histogram", "矢量图": "vectorscope", "波形监看": "waveform"}.get(mode, "histogram")
+    vf = (f"[0:v]split[a][b];[a]{ratio_filter(opts.get('ratio','9:16'))}[main];"
+          f"[b]scale=320:240,format=yuv420p,{scope},scale=360:240,format=yuv420p[scope];"
+          f"[main][scope]overlay=W-w-20:H-h-20[vout]")
+    print(f"画面示波器：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "scopes")
+
+def op_data_template(items, opts):
+    """数据批量模板（HyperFrames/Remotion 式）：CSV/JSON 每行生成一条标题/价格视频。
+    图片/音频文件栏填 .csv 或 .json，列名 title/text/price/subtitle 任一。"""
+    src = str(opts.get("image_path") or "").strip()
+    if not src or not Path(src).exists():
+        raise ValueError("请在图片/音频文件栏选择 CSV 或 JSON 数据文件（每行一条：title,price）")
+    rows = []
+    if Path(src).suffix.lower() == ".json":
+        data = json.loads(Path(src).read_text(encoding="utf-8-sig"))
+        rows = data if isinstance(data, list) else data.get("rows") or []
+    else:
+        import csv as _csv, io as _io
+        text = Path(src).read_text(encoding="utf-8-sig", errors="replace")
+        rows = list(_csv.DictReader(_io.StringIO(text)))
+        if rows and None in rows[0]: rows = []
+        if not rows:
+            rows = [{"title": ln.strip()} for ln in text.splitlines() if ln.strip()]
+    rows = [r for r in rows if isinstance(r, dict)][:100]
+    if not rows: raise ValueError("数据文件里没有可用行")
+    if not items: raise ValueError("先导入一条底图视频素材")
+    path = items[0]["path"]; dur = probe(path)["duration"]
+    seg = max(2.0, min(dur, float(opts.get("dur_max") or 5)))
+    stamp = int(time.time()); files = []
+    for i, r in enumerate(rows, 1):
+        title = str(r.get("title") or r.get("text") or r.get("name") or f"第{i}条").strip()
+        price = str(r.get("price") or r.get("subtitle") or "").strip()
+        label = title + (f"\n{price}" if price else "")
+        o = dict(opts); o["subtitle"] = label; o["subpos"] = "center"; o["subsize"] = 64
+        out = OUT / f"{stamp}_data_{i:02d}.mp4"
+        export_segment(path, 0, seg, o, out); files.append(str(out))
+        print(f"数据模板{i}/{len(rows)}：{title} {price}", flush=True)
+    return files
+
+
+# ================= Editkin 对照补齐（原生实现，不抄 GPL 代码） =================
+def op_qc_report(path, opts):
+    """成片质检（Editkin 美学审查同类）：黑场/静止/静音/响度/规格检测出报告。"""
+    info = probe(path); dur = info["duration"]; issues = []
+    def detect(vf=None, af=None):
+        cmd = [_ffmpeg_bin(), "-nostdin", "-i", str(path)]
+        if vf: cmd += ["-vf", vf]
+        if af: cmd += ["-af", af]
+        cmd += ["-f", "null", "-"]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=900,
+                           creationflags=_NW, startupinfo=_SI)
+        return r.stderr or ""
+    black = re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", detect(vf="blackdetect=d=0.5:pix_th=0.10"))
+    if black: issues.append(f"黑场{len(black)}段：" + "、".join(f"{float(a):.1f}-{float(b):.1f}秒" for a, b in black[:10]))
+    frozen = re.findall(r"freeze_start:\s*([\d.]+)", detect(vf="freezedetect=n=-60dB:d=2"))
+    if frozen: issues.append(f"静止画面{len(frozen)}处，起始：" + "、".join(f"{float(x):.1f}秒" for x in frozen[:10]))
+    if info.get("has_audio"):
+        sil = silence_intervals(path)
+        long_sil = [(a, b) for a, b in sil if b - a >= 2]
+        if long_sil: issues.append(f"长静音{len(long_sil)}段：" + "、".join(f"{a:.1f}-{b:.1f}秒" for a, b in long_sil[:10]))
+        loud = detect(af="loudnorm=print_format=json")
+        m = re.search(r'"input_i"\s*:\s*"(-?[\d.]+)"', loud)
+        if m:
+            v = float(m.group(1))
+            issues.append(f"整体响度{v:.1f} LUFS" + ("（偏小，建议响度统一）" if v < -20 else "（偏大，可能爆音）" if v > -10 else "（正常）"))
+    else:
+        issues.append("没有音频轨")
+    if info["width"] and info["height"] and min(info["width"], info["height"]) < 720:
+        issues.append(f"分辨率偏低：{info['width']}x{info['height']}")
+    if not issues: issues.append("未发现明显问题，可以发布")
+    stamp = int(time.time()); txt = OUT / f"{stamp}_质检报告.txt"
+    txt.write_text(f"成片质检：{Path(path).name}\n时长{dur:.1f}秒 {info['width']}x{info['height']} "
+                   f"{info['fps']}fps\n\n" + "\n".join(f"- {x}" for x in issues), encoding="utf-8")
+    print("质检完成：" + "；".join(issues), flush=True)
+    return [str(txt)]
+
+def op_preset_preview(path, opts):
+    """预设预览图（Editkin 预设画廊同类）：一帧套全部调色预设拼预览图。"""
+    presets = [(k, v) for k, v in COLOR_PRESETS.items() if not k.isascii()][:9]
+    if not presets: raise ValueError("没有可用调色预设")
+    info = probe(path); t = min(1.0, info["duration"] / 3)
+    cols = 3; rows = math.ceil(len(presets) / cols)
+    fc = [f"[0:v]split={len(presets)}" + "".join(f"[s{i}]" for i in range(len(presets)))]
+    for i, (name, vf) in enumerate(presets):
+        tf = TMP / _uniq("pv", ".txt"); tf.write_text(name, encoding="utf-8")
+        fc.append(f"[s{i}]scale=360:240:force_original_aspect_ratio=increase,crop=360:240,{vf},"
+                  f"drawtext={_font_arg()}textfile='{_esc(str(tf))}':expansion=none:fontsize=28:"
+                  f"fontcolor=white:borderw=2:bordercolor=black:x=12:y=h-text_h-12[v{i}]")
+    layout = "|".join(f"{(i % cols) * 360}_{(i // cols) * 240}" for i in range(len(presets)))
+    fc.append("".join(f"[v{i}]" for i in range(len(presets))) +
+              f"xstack=inputs={len(presets)}:layout={layout}[vout]")
+    out = OUT / f"{int(time.time())}_preset_preview.jpg"
+    run(["ffmpeg", "-y", "-ss", str(t), "-i", str(path), "-filter_complex", ";".join(fc),
+         "-map", "[vout]", "-frames:v", "1", "-q:v", "3", str(out)])
+    print(f"预设预览图：{len(presets)}种调色", flush=True)
+    return [str(out)]
+
+def op_expression_motion(path, opts):
+    """表达式动画（Editkin 表达式同类）：呼吸缩放/摇摆/弹跳/漂移公式运镜。"""
+    mode = _preset(opts, "呼吸缩放"); dur, end = _cap_end(path, opts)
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    expr = {
+        "呼吸缩放": f"scale=w='iw*(1+0.04*sin(2*PI*t/3))':h='ih*(1+0.04*sin(2*PI*t/3))':eval=frame,crop={w}:{h}",
+        "左右摇摆": f"crop={w}:{h}:x='(in_w-out_w)/2+30*sin(2*PI*t/2)':y='(in_h-out_h)/2'",
+        "弹跳入场": f"crop={w}:{h}:x='(in_w-out_w)/2':y='(in_h-out_h)/2-40*exp(-3*t)*abs(sin(6*t))'",
+        "缓慢漂移": f"crop={w}:{h}:x='(in_w-out_w)*(0.5+0.3*sin(2*PI*t/8))':y='(in_h-out_h)/2'",
+    }.get(mode)
+    if not expr: expr = f"crop={w}:{h}"
+    vf = f"scale={int(w*1.2)}:{int(h*1.2)}:force_original_aspect_ratio=increase,{expr},fps=30,setsar=1,format=yuv420p"
+    print(f"表达式动画：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "expression")
+
+def op_mask_feather(path, opts):
+    """羽化蒙版（Editkin 蒙版工作室同类）：圆形/圆角羽化边缘，背景模糊。"""
+    mode = _preset(opts, "圆形羽化"); w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    if mode == "圆角羽化":
+        alpha = (f"geq=lum='p(X,Y)':a='255*clip((min(min(X,W-X),min(Y,H-Y))-20)/60,0,1)'")
+    else:
+        alpha = (f"geq=lum='p(X,Y)':a='255*clip((min(W,H)*0.46-hypot(X-W/2,Y-H/2))/60,0,1)'")
+    vf = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"boxblur=24[bg];[b]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"format=rgba,{alpha}[fg];[bg][fg]overlay=0:0,fps=30,format=yuv420p[vout]")
+    print(f"羽化蒙版：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "mask_feather")
+
+def op_track_mosaic(path, opts):
+    """跟踪马赛克（Editkin 运动跟踪替代）：参数填 起x,起y,终x,终y（0-1比例），
+    马赛克块随时间从起点移到终点。"""
+    nums = [float(x) for x in re.findall(r"[\d.]+", str(opts.get("param") or ""))]
+    x0, y0, x1, y1 = (nums + [0.3, 0.3, 0.7, 0.3])[:4]
+    dur, end = _cap_end(path, opts); w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    bw, bh = int(w * 0.28), int(h * 0.18)
+    vf = (f"[0:v]{ratio_filter(opts.get('ratio','9:16'))},split[a][b];"
+          f"[b]crop={bw}:{bh}:x='(in_w-{bw})*({x0}+({x1}-{x0})*t/{end:.2f})':"
+          f"y='(in_h-{bh})*({y0}+({y1}-{y0})*t/{end:.2f})',scale={bw//12}:{bh//12},"
+          f"scale={bw}:{bh}:flags=neighbor[mos];"
+          f"[a][mos]overlay=x='(W-{bw})*({x0}+({x1}-{x0})*t/{end:.2f})':"
+          f"y='(H-{bh})*({y0}+({y1}-{y0})*t/{end:.2f})':eval=frame[vout]")
+    print("跟踪马赛克：起点→终点移动遮挡", flush=True)
+    return _apply_vf(path, opts, vf, "track_mosaic")
+
+def op_dof_blur(path, opts):
+    """景深虚化（Editkin 2.5D/景深同类）：中心清晰、四周虚化。"""
+    w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    vf = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"boxblur=18[bg];[b]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"format=rgba,geq=lum='p(X,Y)':a='255*clip((min(W,H)*0.42-hypot(X-W/2,Y-H/2))/90,0,1)'[fg];"
+          f"[bg][fg]overlay=0:0,fps=30,format=yuv420p[vout]")
+    print("景深虚化：中心清晰四周虚化", flush=True)
+    return _apply_vf(path, opts, vf, "dof")
+
+def op_hdr_sdr(path, opts):
+    """HDR转SDR（Editkin HDR/OCIO 替代）：tonemap 色调映射，普通视频自动校正。"""
+    vf = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+    try:
+        return _apply_vf(path, opts, vf, "hdr_sdr")
+    except Exception as e:
+        print(f"HDR映射失败，改自动校正：{e}", flush=True)
+        return op_auto_color(path, opts)
+
+def op_music_master(path, opts):
+    """音乐母带（Editkin 音乐母带同类）：响度标准化+限幅，防爆音。"""
+    info = probe(path)
+    if not info.get("has_audio"): raise ValueError("这个素材没有音频轨")
+    dur, end = _cap_end(path, opts)
+    af = "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.95,aresample=48000"
+    return _apply_vf(path, opts, "", "music_master", af=af)
+
+def op_agent_config(items, opts):
+    """AI助手配置包（Editkin MCP/Agent 同类）：导出指令JSON+说明，粘给AI即可批量剪。"""
+    stamp = int(time.time())
+    cfg = {"说明": "把本文件和素材文件夹一起发给AI助手，按commands逐条执行",
+           "素材": [it["path"] for it in items or []],
+           "commands": [{"op": "silence_cut"}, {"op": "caption_fix"},
+                        {"op": "viral_clips", "output_count": 5}, {"op": "qc_report"}],
+           "可用操作": sorted(NEW_OPS.keys())}
+    out = OUT / f"{stamp}_AI助手配置包.json"
+    out.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    txt = OUT / f"{stamp}_AI助手说明.txt"
+    txt.write_text("1. 打开 Claude Desktop / Codex 等 AI 助手\n"
+                   "2. 把 AI助手配置包.json 发给它，说：按 commands 顺序处理素材\n"
+                   "3. 成品在软件 outputs 文件夹，先看质检报告再发布\n", encoding="utf-8")
+    print("AI助手配置包已导出", flush=True)
+    return [str(out), str(txt)]
+
+def op_particles(path, opts):
+    """星光粒子（Editkin 粒子同类）：画面叠加飘落星光。"""
+    mode = _preset(opts, "星光飘落"); w, h = RATIOS.get(opts.get("ratio", "9:16"), (720, 1280))
+    dur, end = _cap_end(path, opts)
+    vf = (f"[0:v]{ratio_filter(opts.get('ratio','9:16'))}[main];"
+          f"nullsrc=s={w//3}x{h//3}:r=15:d={end:.2f},geq=lum='if(gt(random(1),0.9985),255,0)':"
+          f"cb=128:cr=128,boxblur=1,scale={w}:{h},fps=30,format=gray[stars];"
+          f"[main][stars]blend=all_mode=screen:all_opacity=0.85,format=yuv420p[vout]")
+    print(f"星光粒子：{mode}", flush=True)
+    return _apply_vf(path, opts, vf, "particles")
+
+
 NEW_OPS = {
     "transition_pack": ("items", op_transition_pack), "text_animation": ("path", op_text_animation),
     "sticker_overlay": ("path", op_sticker_overlay), "pip_overlay": ("items", op_pip_overlay),
@@ -4975,6 +5355,14 @@ NEW_OPS = {
     "region_mosaic": ("path", op_region_mosaic), "progress_bar": ("path", op_progress_bar),
     "compare_split": ("items", op_compare_split), "reverse_video": ("path", op_reverse_video),
     "rotate_flip": ("path", op_rotate_flip),
+    "viral_clips": ("path", op_viral_clips), "motion_cut": ("path", op_motion_cut),
+    "chapters": ("path", op_chapters), "timeline_export": ("items", op_timeline_export),
+    "scopes": ("path", op_scopes), "data_template": ("items", op_data_template),
+    "qc_report": ("path", op_qc_report), "preset_preview": ("path", op_preset_preview),
+    "expression_motion": ("path", op_expression_motion), "mask_feather": ("path", op_mask_feather),
+    "track_mosaic": ("path", op_track_mosaic), "dof_blur": ("path", op_dof_blur),
+    "hdr_sdr": ("path", op_hdr_sdr), "music_master": ("path", op_music_master),
+    "agent_config": ("items", op_agent_config), "particles": ("path", op_particles),
 }
 
 def _timeline_overlays(out, tl, opts):

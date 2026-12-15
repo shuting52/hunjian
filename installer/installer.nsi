@@ -100,7 +100,8 @@ Var VerifyMissing
 
 !define MUI_ICON "..\assets\app_icon.ico"
 !define MUI_UNICON "..\assets\app_icon.ico"
-!define MUI_ABORTWARNING
+; 不用 MUI_ABORTWARNING：它会让 MUI2 自动生成 .onUserAbort，与下面手写的
+; .onUserAbort（取消确认+置标志+写日志）重复定义，makensis 直接报错。
 !define MUI_WELCOMEPAGE_TITLE "欢迎使用 ${APP_NAME} 安装向导"
 !define MUI_WELCOMEPAGE_TEXT "本向导将引导你完成 ${APP_NAME} v${APP_VERSION} 的安装。$\r$\n$\r$\n新装默认到 D/E/F 盘（不占 C 盘）；已有旧版在其它盘默认装回原位置，在 C 盘默认迁到其它盘并迁移数据。卡密、素材、成片、自定义预设都会保留，旧版本残留垃圾会自动清除。$\r$\n$\r$\n安装时会自动关闭正在运行的旧版。按「下一步」继续。"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "选择安装位置。新装默认优先 D/E/F 盘；已有旧版在其它盘默认装回原位置，在 C 盘默认迁到其它盘。也可以点「浏览」改到别处（路径含空格/中文都可以），但不要装到 Windows 或 Program Files 目录。"
@@ -1008,6 +1009,11 @@ Function .onInit
 FunctionEnd
 
 Function .onUserAbort
+  ; 取消确认（原 MUI_ABORTWARNING 的弹窗并到这里，静默时 /SD 直接确认不阻塞）；
+  ; 点「否」Abort 阻止退出，点「是」置标志写日志后正常取消。
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "确定要取消 ${APP_NAME} 的安装吗？" /SD IDYES IDYES user_abort_confirmed
+  Abort
+  user_abort_confirmed:
   StrCpy $UserAborted "1"
   StrCpy $LogMsg "用户取消安装"
   Call LogLine
