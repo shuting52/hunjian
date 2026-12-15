@@ -23,7 +23,10 @@
 ;   4) 新装：D/E/F 首个存在且可写的盘；都没有才回落 %LOCALAPPDATA%\AI批量混剪。
 ; 不需要管理员权限（RequestExecutionLevel user，注册表/快捷方式都是当前用户）。
 ; 用户数据保留：license.txt、license_state.json、ui_state.json、tutorial_done.json、
-; timeline_autosave.json、presets、outputs、imports。安装成功后清除旧残留（CleanResiduals）。
+; timeline_autosave.json、editor_prefs.json、presets、outputs、imports、
+; knowledge_packs、extensions、AI作品。安装前自动卸载/清理旧版程序文件
+; （CleanOldProgramFiles，只清确认是旧版的目录），装后再清残留（CleanResiduals）。
+; 更新流程已取消静默自动安装：软件内下载完弹本向导，由用户手动点下一步安装。
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -97,6 +100,7 @@ Var LockedFiles
 Var MigrateWarn
 Var VerifyOk
 Var VerifyMissing
+Var CleanDir
 
 !define MUI_ICON "..\assets\app_icon.ico"
 !define MUI_UNICON "..\assets\app_icon.ico"
@@ -106,10 +110,10 @@ Var VerifyMissing
 ; 也保证 $UserAborted 只在用户确认取消后才置 1（.onInstFailed 靠它区分取消/失败）。
 !define MUI_CUSTOMFUNCTION_ABORT OnUserAbortCustom
 !define MUI_WELCOMEPAGE_TITLE "欢迎使用 ${APP_NAME} 安装向导"
-!define MUI_WELCOMEPAGE_TEXT "本向导将引导你完成 ${APP_NAME} v${APP_VERSION} 的安装。$\r$\n$\r$\n新装默认到 D/E/F 盘（不占 C 盘）；已有旧版在其它盘默认装回原位置，在 C 盘默认迁到其它盘并迁移数据。卡密、素材、成片、自定义预设都会保留，旧版本残留垃圾会自动清除。$\r$\n$\r$\n安装时会自动关闭正在运行的旧版。按「下一步」继续。"
+!define MUI_WELCOMEPAGE_TEXT "本向导将引导你完成 ${APP_NAME} v${APP_VERSION} 的安装。$\r$\n$\r$\n新装默认到 D/E/F 盘（不占 C 盘）；已有旧版在其它盘默认装回原位置，在 C 盘默认迁到其它盘并迁移数据。卡密、素材、成片、自定义预设、知识包、扩充功能都会保留；安装前会自动卸载清理旧版程序文件。$\r$\n$\r$\n安装时会自动关闭正在运行的旧版。按「下一步」继续。"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "选择安装位置。新装默认优先 D/E/F 盘；已有旧版在其它盘默认装回原位置，在 C 盘默认迁到其它盘。也可以点「浏览」改到别处（路径含空格/中文都可以），但不要装到 Windows 或 Program Files 目录。"
 !define MUI_FINISHPAGE_TITLE "安装完成"
-!define MUI_FINISHPAGE_TEXT "${APP_NAME} v${APP_VERSION} 已安装到你的电脑，旧版本残留垃圾已清除，卡密、素材和成片已保留。$\r$\n$\r$\n桌面和开始菜单里都有快捷方式。点「完成」将打开软件。"
+!define MUI_FINISHPAGE_TEXT "${APP_NAME} v${APP_VERSION} 已安装到你的电脑，旧版程序文件已在安装前自动清理，卡密、素材、成片、知识包和扩充功能已保留。$\r$\n$\r$\n桌面和开始菜单里都有快捷方式。点「完成」将打开软件。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "立即运行 ${APP_NAME}"
 !define MUI_FINISHPAGE_RUN_FUNCTION "LaunchApp"
@@ -485,6 +489,7 @@ Function RestoreUserData
   !insertmacro RestoreFile "ui_state.json"
   !insertmacro RestoreFile "tutorial_done.json"
   !insertmacro RestoreFile "timeline_autosave.json"
+  !insertmacro RestoreFile "editor_prefs.json"
   ${If} ${FileExists} "$BackupDir\presets\*.json"
     CreateDirectory "$INSTDIR\presets"
     ClearErrors
@@ -556,6 +561,7 @@ Function BackupUserData
   !insertmacro BackupFile "ui_state.json"
   !insertmacro BackupFile "tutorial_done.json"
   !insertmacro BackupFile "timeline_autosave.json"
+  !insertmacro BackupFile "editor_prefs.json"
   ${If} ${FileExists} "$INSTDIR\presets\*.json"
     CreateDirectory "$BackupDir\presets"
     ClearErrors
@@ -778,6 +784,7 @@ Function MigrateOldData
   !insertmacro MigrateFile "ui_state.json"
   !insertmacro MigrateFile "tutorial_done.json"
   !insertmacro MigrateFile "timeline_autosave.json"
+  !insertmacro MigrateFile "editor_prefs.json"
   ; presets 只补缺失的自定义预设，不用旧版内置预设覆盖新版内置预设
   ${If} ${FileExists} "$OldDir\presets\*.json"
     CreateDirectory "$INSTDIR\presets"
@@ -806,6 +813,9 @@ Function MigrateOldData
   ${EndIf}
   !insertmacro MigrateDir "outputs"
   !insertmacro MigrateDir "imports"
+  !insertmacro MigrateDir "knowledge_packs"
+  !insertmacro MigrateDir "extensions"
+  !insertmacro MigrateDir "AI作品"
   ${If} $MigrateWarn == "1"
     StrCpy $LogMsg "警告：部分用户数据未能迁移，旧数据仍完整保留在 $OldDir，可手动拷贝；软件本体已安装成功。"
     Call LogLine
@@ -821,6 +831,51 @@ FunctionEnd
 ; tutorial_done.json、timeline_autosave.json、outputs、imports、presets。
 ; 注意：根目录 .py 白名单必须与新版程序文件同步，新增根目录 .py 时要加进白名单，
 ; 否则装完会被当旧残留删掉。
+; 安装前自动卸载/清理旧版程序文件（$CleanDir 传参）：只清确认是本软件旧版的
+; 目录（有 gui.py+version.py 或 Uninstall.exe），新目录/别人的文件夹一律不动，
+; 防误删。保留全部用户数据：卡密/状态/偏好/presets/outputs/imports/
+; knowledge_packs/extensions/AI作品，只删程序本体与残留垃圾。
+Function CleanOldProgramFiles
+  ${If} $CleanDir == ""
+    Return
+  ${EndIf}
+  ${IfNot} ${FileExists} "$CleanDir\gui.py"
+  ${AndIfNot} ${FileExists} "$CleanDir\Uninstall.exe"
+    StrCpy $LogMsg "目录不是旧版安装目录，跳过装前清理：$CleanDir"
+    Call LogLine
+    Return
+  ${EndIf}
+  StrCpy $LogMsg "安装前自动清理旧版程序文件（用户数据保留）：$CleanDir"
+  Call LogLine
+  RMDir /r "$CleanDir\python"
+  RMDir /r "$CleanDir\ffmpeg"
+  RMDir /r "$CleanDir\assets"
+  RMDir /r "$CleanDir\models"
+  RMDir /r "$CleanDir\asr"
+  RMDir /r "$CleanDir\updates"
+  RMDir /r "$CleanDir\tmp"
+  RMDir /r "$CleanDir\cache"
+  RMDir /r "$CleanDir\core2_logs"
+  RMDir /r "$CleanDir\__pycache__"
+  Delete "$CleanDir\*.py"
+  Delete "$CleanDir\*.pyc"
+  Delete "$CleanDir\*.pyo"
+  Delete "$CleanDir\run.bat"
+  Delete "$CleanDir\start.bat"
+  Delete "$CleanDir\cloud_config.json"
+  Delete "$CleanDir\update.json"
+  Delete "$CleanDir\mobile_update.json"
+  Delete "$CleanDir\使用说明.txt"
+  Delete "$CleanDir\README.md"
+  Delete "$CleanDir\install.log"
+  Delete "$CleanDir\*.part"
+  Delete "$CleanDir\*.tmp"
+  Delete "$CleanDir\Uninstall.exe"
+  ClearErrors
+  StrCpy $LogMsg "旧版程序文件清理完成（卡密/素材/成片/预设/知识包/扩充保留）：$CleanDir"
+  Call LogLine
+FunctionEnd
+
 Function CleanResiduals
   StrCpy $LogMsg "正在清除旧版本残留垃圾（卡密、状态、素材、成片、自定义预设保留）"
   Call LogLine
@@ -1096,14 +1151,16 @@ Section "主程序" SecMain
   StrCpy $LogMsg "清只读属性结果（退出码 $ClearExit）：$ClearOutput"
   Call LogLine
   Call CheckWritable
-  ; 备份用户数据后再覆盖写入
+  ; 先备份用户数据，再自动卸载清理旧版程序文件，然后写新版
   Call BackupUserData
+  StrCpy $CleanDir $INSTDIR
+  Call CleanOldProgramFiles
   SetOutPath "$INSTDIR"
   SetOverwrite on
   StrCpy $LogMsg "正在写入程序文件到 $INSTDIR（用户数据目录 outputs/imports 不覆盖）"
   Call LogLine
   ClearErrors
-  File /r /x license.txt /x license_state.json /x ui_state.json /x tutorial_done.json /x timeline_autosave.json /x outputs /x imports /x cache /x tmp /x core2_logs /x updates "${SRC_DIR}\*.*"
+  File /r /x license.txt /x license_state.json /x ui_state.json /x tutorial_done.json /x timeline_autosave.json /x editor_prefs.json /x outputs /x imports /x knowledge_packs /x extensions /x AI作品 /x cache /x tmp /x core2_logs /x updates "${SRC_DIR}\*.*"
   ${If} ${Errors}
     StrCpy $FailReason "程序文件写入失败。可能原因：文件被旧版进程/杀毒软件占用、目录权限不足、磁盘已满，或安装包损坏。$\r$\n请关闭 ${APP_NAME} 后重试；仍失败请换一个当前用户可写的目录（建议 D:\${APP_NAME}）。"
     StrCpy $FailCode "15"
@@ -1119,10 +1176,17 @@ Section "主程序" SecMain
   ${EndIf}
   Call VerifyInstalled
   Call MigrateOldData
+  ${If} $OldDir != ""
+  ${AndIf} $OldDir != $INSTDIR
+    StrCpy $CleanDir $OldDir
+    Call CleanOldProgramFiles
+  ${EndIf}
   Call CleanResiduals
   CreateDirectory "$INSTDIR\outputs"
   CreateDirectory "$INSTDIR\imports"
   CreateDirectory "$INSTDIR\presets"
+  CreateDirectory "$INSTDIR\knowledge_packs"
+  CreateDirectory "$INSTDIR\extensions"
   ; 快捷方式：指向启动脚本，图标跟软件图标一致，工作目录为安装目录
   SetOutPath "$INSTDIR"
   StrCpy $R0 "$INSTDIR\assets\app_icon.ico"
@@ -1202,7 +1266,8 @@ SectionEnd
 
 ; ---------- 卸载 ----------
 ; 删程序文件+残留垃圾；用户数据保留：license.txt、license_state.json、
-; timeline_autosave.json、outputs、imports、presets 自定义预设。
+; timeline_autosave.json、editor_prefs.json、outputs、imports、presets、
+; knowledge_packs、extensions、AI作品。
 Section "Uninstall"
   SetShellVarContext current
   StrCpy $KillDir $INSTDIR
