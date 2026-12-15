@@ -2028,9 +2028,16 @@ def write_update_script(new_dir, app_dir):
         "echo 正在更新，请勿关闭此窗口...",
         ":wait",
         f'tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
-        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json timeline_autosave.json ui_state.json tutorial_done.json /R:3 /W:1 >nul',
+        f'robocopy "{new_dir}" "{app_dir}" /E /XD outputs cache imports tmp core2_logs /XF license.txt license_state.json timeline_autosave.json ui_state.json tutorial_done.json /R:3 /W:1',
+        "if errorlevel 8 (",
+        "  echo 更新失败：文件覆盖没成功，旧版文件可能被占用。",
+        f'  echo 新版已解压在：{new_dir}',
+        "  echo 请关闭软件后双击桌面图标重试，或手动把新版文件覆盖到程序目录。",
+        "  pause",
+        "  exit /b 1",
+        ")",
         "echo 更新完成，正在重启...",
-        f'start "" /D "{app_dir}" run.bat',
+        f'start "" /D "{app_dir}" "{Path(app_dir) / "run.bat"}"',
         'del "%~f0"',
     ]
     script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
@@ -2041,100 +2048,358 @@ def silent_install_command(installer, install_dir):
     return [str(installer), "/S", "/NOLAUNCH", f"/D={install_dir}"]
 
 def write_silent_install_script(installer, install_dir, version, pid=None, temp_dir=None):
-    """生成全自动静默安装辅助脚本（PowerShell），返回 (脚本路径, 日志路径)。
+    """生成全自动静默安装辅助脚本（PowerShell），返回 (脚本, 日志, 就绪标记)。
 
-    为什么要辅助脚本而不是直接 Popen 安装包：
-    1. 旧版进程必须先退出文件才不被占用，脚本等本进程 PID 消失再装；
-    2. 要等安装包跑完看退出码：成功自动重启新版，失败弹窗写明原因并重启旧版，
-       不能装完/装失败都无声无息；
-    3. 脚本和日志放系统 TEMP：安装包会清理程序目录下的 updates/，
-       脚本若放在那里会在安装中途被删掉、装完就没人负责重启了；
-    4. 用 PowerShell 而不是 .bat：中文路径在 bat 里有编码/字节偏移坑，
-       ps1 带 BOM 的 UTF-8 在中文 Windows 上稳。
-    安装包 installer.nsi 的 .onInit 会把目录强制改到 D/E/F 盘的 AI批量混剪
-    （盖掉 /D=），所以装完按 version.py 里的新版本号探测真实安装目录再启动，
-    探测不到按失败处理并重启旧版，绝不重启到旧版还以为更新成功。"""
+    旧逻辑的“装完没后续”主要出在这里：
+    1. 辅助脚本隐藏启动且没有握手，PowerShell 一旦被拦/解析失败，旧版已退出，
+       用户什么都看不到；
+    2. 只 Start-Process run.bat 就当成功，不检查新版窗口是否真的出现，
+       隐藏窗口、run.bat 路径带空格、pythonw 秒退都会无声消失；
+    3. 失败 MessageBox 从隐藏进程里弹，可能不在前台；
+    4. 安装包放在程序 updates/ 里，安装器清理残留时可能把它删掉，
+       失败后连手动安装的包都找不到。
+    新逻辑：脚本先写就绪标记，旧版确认辅助进程活着才退出；安装包先复制到
+    TEMP；装完按 version.py 精确核对真实目录；直接拉起 pythonw 并验窗口，
+    不行再走桌面快捷方式/cmd/run.bat；全部失败才置顶弹窗、打开目录并重开旧版。
+    """
     installer = Path(installer); install_dir = Path(install_dir)
     pid = int(pid or os.getpid())
     tmp = Path(temp_dir or tempfile.gettempdir())
     tmp.mkdir(parents=True, exist_ok=True)
-    script = tmp / f"hunjian_silent_update_{pid}.ps1"
-    log = tmp / f"hunjian_silent_update_{pid}.log"
+    stamp = f"{pid}_{time.time_ns()}"
+    script = tmp / f"hunjian_silent_update_{stamp}.ps1"
+    log = tmp / f"hunjian_silent_update_{stamp}.log"
+    ready = tmp / f"hunjian_silent_update_{stamp}.ready"
     ver = str(version).strip().lstrip("vV")
 
     def q(v):  # PowerShell 单引号字符串转义
         return "'" + str(v).replace("'", "''") + "'"
 
-    lines = [
-        "$ErrorActionPreference = 'Continue'",
-        f"$Installer = {q(installer)}",
-        f"$InstallDir = {q(install_dir)}",
-        f"$Log = {q(log)}",
-        f"$NewVer = {q(ver)}",
-        "function Write-Log($m) {",
-        "  Add-Content -LiteralPath $Log -Encoding UTF8 -Value "
-        "('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m)",
-        "}",
-        "Write-Log \"silent update to v$NewVer start\"",
-        "Write-Log \"installer=$Installer\"",
-        "Write-Log \"install_dir=$InstallDir\"",
-        "$waited = 0",
-        f"while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $waited -lt 60) {{",
-        "  Start-Sleep -Seconds 1; $waited++",
-        "}",
-        "Write-Log 'old process exited, running installer /S'",
-        "$rc = -1",
-        "try {",
-        "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
-        "  $psi.FileName = $Installer",
-        # NSIS: /S 静默；/D= 必须最后且不加引号（目录含空格也一样），故手工拼参数串
-        "  $psi.Arguments = \"/S /NOLAUNCH /D=$InstallDir\"",
-        "  $psi.UseShellExecute = $false",
-        "  $proc = [System.Diagnostics.Process]::Start($psi)",
-        "  $proc.WaitForExit()",
-        "  $rc = $proc.ExitCode",
-        "} catch {",
-        "  Write-Log \"installer launch failed: $_\"",
-        "}",
-        "Write-Log \"installer exit code=$rc\"",
-        "$found = $null",
-        "if ($rc -eq 0) {",
-        "  $candidates = @('D:\\AI批量混剪', 'E:\\AI批量混剪', 'F:\\AI批量混剪',"
-        " (Join-Path $env:LOCALAPPDATA 'AI批量混剪'), $InstallDir)",
-        "  foreach ($d in $candidates) {",
-        "    $vf = Join-Path $d 'version.py'",
-        "    if ((Test-Path -LiteralPath $vf) -and "
-        "(Select-String -LiteralPath $vf -SimpleMatch $NewVer -Quiet)) {",
-        "      $found = $d; break",
-        "    }",
-        "  }",
-        "}",
-        "if ($found) {",
-        "  Write-Log \"launching new version from $found\"",
-        "  Start-Process -FilePath (Join-Path $found 'run.bat') -WorkingDirectory $found",
-        "  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
-        "  exit 0",
-        "}",
-        "if ($rc -eq 0) { $rc = 'notfound' }",
-        "Write-Log \"update failed rc=$rc\"",
-        "try {",
-        "  Add-Type -AssemblyName System.Windows.Forms",
-        "  $msg = \"新版本 v$NewVer 静默安装失败（安装程序退出码 $rc）。`n`n\" +",
-        "    \"安装包已保留：$Installer`n日志：$Log`n`n\" +",
-        "    '已重新打开当前版本。可在软件里点「检查更新」重试，或双击安装包手动安装。'",
-        "  [System.Windows.Forms.MessageBox]::Show($msg, 'AI批量混剪 更新失败') | Out-Null",
-        "} catch {",
-        "  Write-Log \"failure message box failed: $_\"",
-        "}",
-        "$oldRun = Join-Path $InstallDir 'run.bat'",
-        "if (Test-Path -LiteralPath $oldRun) {",
-        "  Start-Process -FilePath $oldRun -WorkingDirectory $InstallDir",
-        "}",
-        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
-    ]
+    template = r'''
+$ErrorActionPreference = 'Continue'
+$InstallerOriginal = __INSTALLER__
+$InstallDir = __INSTALL_DIR__
+$Log = __LOG__
+$Ready = __READY__
+$NewVer = __VERSION__
+$OldPid = __PID__
+$TempDir = Split-Path -Parent $PSCommandPath
+$Installer = Join-Path $TempDir ('hunjian_update_installer_' + $OldPid + '_' + [Guid]::NewGuid().ToString('N') + '.exe')
+$LaunchError = ''
+
+function Write-Log($m) {
+  try {
+    Add-Content -LiteralPath $Log -Encoding UTF8 -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m)
+  } catch {}
+}
+
+function Show-TopMessage($Title, $Message) {
+  Write-Log ("show message: " + $Title)
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    $owner = New-Object System.Windows.Forms.Form
+    $owner.TopMost = $true
+    $owner.ShowInTaskbar = $false
+    $owner.Width = 1
+    $owner.Height = 1
+    $owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $owner.Show()
+    $owner.Activate()
+    [System.Windows.Forms.MessageBox]::Show($owner, $Message, $Title,
+      [System.Windows.Forms.MessageBoxButtons]::OK,
+      [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+    $owner.Close()
+    $owner.Dispose()
+  } catch {
+    Write-Log "top message failed: $_"
+    try { & msg.exe $env:USERNAME $Message } catch { Write-Log "msg.exe failed: $_" }
+  }
+}
+
+function Bring-ToFront($Handle) {
+  try {
+    if (-not ('HunjianWin32' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HunjianWin32 {
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+'@
+    }
+    [HunjianWin32]::ShowWindowAsync($Handle, 9) | Out-Null
+    [HunjianWin32]::SetForegroundWindow($Handle) | Out-Null
+  } catch {
+    Write-Log "bring to front failed: $_"
+  }
+}
+
+function Get-AppProcesses($Dir) {
+  $root = ([string]$Dir).TrimEnd('\')
+  $guiPath = $root + '\gui.py'
+  try {
+    return @(Get-CimInstance Win32_Process | Where-Object {
+      ($_.Name -eq 'pythonw.exe' -or $_.Name -eq 'python.exe') -and (
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)) -or
+        ($_.CommandLine -and $_.CommandLine.IndexOf($guiPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+      )
+    })
+  } catch {
+    Write-Log "get app processes failed: $_"
+    return @()
+  }
+}
+
+function Wait-AppWindow($Dir, $Seconds) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  $seenProcess = $false
+  $started = Get-Date
+  $noProcessLimit = [Math]::Min(6, [Math]::Max(1, $Seconds - 1))
+  while ((Get-Date) -lt $deadline) {
+    $procs = @(Get-AppProcesses $Dir)
+    if ($procs.Count -gt 0) {
+      $seenProcess = $true
+      foreach ($info in $procs) {
+        try {
+          $p = Get-Process -Id $info.ProcessId -ErrorAction SilentlyContinue
+          if ($p -and $p.MainWindowHandle -ne 0) {
+            Write-Log ("app window verified pid={0} handle={1} dir={2}" -f $p.Id, $p.MainWindowHandle, $Dir)
+            Bring-ToFront $p.MainWindowHandle
+            return 'window'
+          }
+        } catch {}
+      }
+    } elseif ($seenProcess -and ((Get-Date) - $started).TotalSeconds -gt 3) {
+      Write-Log "app process exited before window appeared dir=$Dir"
+      return 'none'
+    } elseif (-not $seenProcess -and ((Get-Date) - $started).TotalSeconds -gt $noProcessLimit) {
+      Write-Log "no app process appeared dir=$Dir"
+      return 'none'
+    }
+    Start-Sleep -Milliseconds 700
+  }
+  if ($seenProcess) { return 'running' }
+  return 'none'
+}
+
+function Start-App($Dir, $Label) {
+  $Dir = ([string]$Dir).TrimEnd('\')
+  $pythonw = Join-Path $Dir 'python\pythonw.exe'
+  $gui = Join-Path $Dir 'gui.py'
+  $runBat = Join-Path $Dir 'run.bat'
+  if (-not (Test-Path -LiteralPath $gui)) {
+    Write-Log "cannot launch $Label, gui.py missing: $gui"
+    return $false
+  }
+  $status = Wait-AppWindow $Dir 3
+  if ($status -eq 'window') { return $true }
+  if ($status -eq 'running') {
+    $status = Wait-AppWindow $Dir 25
+    return ($status -eq 'window')
+  }
+
+  $env:PYTHONUTF8 = '1'
+  $env:PYTHONIOENCODING = 'utf-8'
+  $ffmpegBin = Join-Path $Dir 'ffmpeg\bin'
+  if (Test-Path -LiteralPath $ffmpegBin) { $env:PATH = $ffmpegBin + ';' + $env:PATH }
+
+  if (Test-Path -LiteralPath $pythonw) {
+    try {
+      Write-Log "launch $Label direct pythonw dir=$Dir"
+      $p = Start-Process -FilePath $pythonw -ArgumentList ('"' + $gui + '"') `
+        -WorkingDirectory $Dir -WindowStyle Normal -PassThru
+      Write-Log "direct pythonw pid=$($p.Id)"
+      $status = Wait-AppWindow $Dir 30
+      if ($status -eq 'window') { return $true }
+      if ($status -eq 'running') {
+        Write-Log "$Label process running but no window after wait; not spawning duplicate"
+        return $false
+      }
+    } catch {
+      Write-Log "direct pythonw launch failed: $_"
+    }
+  }
+
+  $shortcutDirs = @()
+  try { $shortcutDirs += [Environment]::GetFolderPath('Desktop') } catch {}
+  if ($env:USERPROFILE) { $shortcutDirs += (Join-Path $env:USERPROFILE 'Desktop') }
+  if ($env:OneDrive) { $shortcutDirs += (Join-Path $env:OneDrive 'Desktop') }
+  foreach ($desktop in ($shortcutDirs | Select-Object -Unique)) {
+    if (-not $desktop) { continue }
+    $lnk = Join-Path $desktop 'AI批量混剪.lnk'
+    if (Test-Path -LiteralPath $lnk) {
+      try {
+        Write-Log "launch $Label desktop shortcut $lnk"
+        Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $lnk + '"') -WindowStyle Normal
+        $status = Wait-AppWindow $Dir 25
+        if ($status -eq 'window') { return $true }
+        if ($status -eq 'running') { return $false }
+      } catch {
+        Write-Log "desktop shortcut launch failed: $_"
+      }
+      break
+    }
+  }
+
+  if (Test-Path -LiteralPath $runBat) {
+    try {
+      Write-Log "launch $Label via cmd start run.bat dir=$Dir"
+      $args = '/c start "" /D "' + $Dir + '" "' + $runBat + '"'
+      Start-Process -FilePath 'cmd.exe' -ArgumentList $args -WorkingDirectory $Dir -WindowStyle Normal
+      $status = Wait-AppWindow $Dir 25
+      if ($status -eq 'window') { return $true }
+      if ($status -eq 'running') { return $false }
+    } catch {
+      Write-Log "cmd start run.bat failed: $_"
+    }
+    try {
+      Write-Log "launch $Label direct run.bat dir=$Dir"
+      Start-Process -FilePath $runBat -WorkingDirectory $Dir -WindowStyle Normal
+      $status = Wait-AppWindow $Dir 25
+      if ($status -eq 'window') { return $true }
+      if ($status -eq 'running') { return $false }
+    } catch {
+      Write-Log "direct run.bat failed: $_"
+    }
+  }
+  Write-Log "all launch attempts failed label=$Label dir=$Dir"
+  return $false
+}
+
+$script:InTrap = $false
+trap {
+  if ($script:InTrap) { exit 9 }
+  $script:InTrap = $true
+  Write-Log "unhandled helper error: $_"
+  Show-TopMessage 'AI批量混剪 自动安装出错' ("自动安装辅助进程出错，已尝试重新打开当前版本。`n`n日志：$Log`n安装目录：$InstallDir")
+  try { Start-App $InstallDir 'old version' | Out-Null } catch {}
+  exit 9
+}
+
+Write-Log "silent update to v$NewVer start"
+Write-Log "installer_original=$InstallerOriginal"
+Write-Log "install_dir=$InstallDir"
+try {
+  Set-Content -LiteralPath $Ready -Encoding UTF8 -Value $PID
+  Write-Log "ready marker written pid=$PID"
+} catch {
+  Write-Log "ready marker failed: $_"
+}
+
+try {
+  Copy-Item -LiteralPath $InstallerOriginal -Destination $Installer -Force
+  Write-Log "installer copied to temp: $Installer"
+} catch {
+  $Installer = $InstallerOriginal
+  Write-Log "copy installer to temp failed, use original: $_"
+}
+
+$waited = 0
+while ((Get-Process -Id $OldPid -ErrorAction SilentlyContinue) -and $waited -lt 90) {
+  Start-Sleep -Seconds 1
+  $waited++
+}
+if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
+  Write-Log "old process still running after ${waited}s; installer will close app processes in install dir"
+} else {
+  Write-Log "old process exited after ${waited}s, running installer /S"
+}
+Start-Sleep -Milliseconds 800
+
+$rc = -1
+try {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $Installer
+  # NSIS: /S 静默；/D= 必须最后且不加引号（目录含空格也一样），故手工拼参数串
+  $psi.Arguments = "/S /NOLAUNCH /D=$InstallDir"
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  if (-not $proc.WaitForExit(900000)) {
+    Write-Log 'installer timeout after 900s, killing installer'
+    try { $proc.Kill() } catch {}
+    $rc = 'timeout'
+  } else {
+    $rc = $proc.ExitCode
+  }
+} catch {
+  $LaunchError = $_.Exception.Message
+  $rc = 'launch_failed'
+  Write-Log "installer launch failed: $_"
+}
+Write-Log "installer exit code=$rc"
+
+$found = $null
+$candidateList = @($InstallDir)
+try {
+  $regDir = (Get-ItemProperty -Path 'HKCU:\Software\AI批量混剪' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir
+  if ($regDir) { $candidateList += $regDir }
+} catch {}
+$candidateList += @('D:\AI批量混剪', 'E:\AI批量混剪', 'F:\AI批量混剪',
+  (Join-Path $env:LOCALAPPDATA 'AI批量混剪'))
+$seen = @{}
+foreach ($d in $candidateList) {
+  if (-not $d) { continue }
+  $key = ([string]$d).TrimEnd('\').ToLowerInvariant()
+  if ($seen.ContainsKey($key)) { continue }
+  $seen[$key] = $true
+  $vf = Join-Path $d 'version.py'
+  $pattern = 'APP_VERSION\s*=\s*["'']' + [regex]::Escape($NewVer) + '["'']'
+  $okVersion = (Test-Path -LiteralPath $vf) -and
+    (Select-String -LiteralPath $vf -Pattern $pattern -Quiet)
+  $okFiles = (Test-Path -LiteralPath (Join-Path $d 'gui.py')) -and
+    (Test-Path -LiteralPath (Join-Path $d 'run.bat')) -and
+    (Test-Path -LiteralPath (Join-Path $d 'python\pythonw.exe'))
+  Write-Log "candidate dir=$d version_ok=$okVersion files_ok=$okFiles"
+  if ($rc -eq 0 -and $okVersion -and $okFiles -and -not $found) { $found = $d }
+}
+
+if ($found) {
+  Write-Log "installed new version verified at $found"
+  if (Start-App $found 'new version') {
+    Write-Log 'update success and new version window opened'
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+    exit 0
+  }
+  $msg = "新版本 v$NewVer 已安装到：`n$found`n`n" +
+    "但自动打开失败。请双击桌面「AI批量混剪」图标打开；" +
+    "已为你打开安装文件夹，也可以双击里面的 run.bat。`n`n" +
+    "安装包保留：$Installer`n日志：$Log"
+  Show-TopMessage 'AI批量混剪 已安装但没自动打开' $msg
+  try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $found + '"') } catch {}
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+  exit 3
+}
+
+if ($rc -eq 0) { $rc = 'notfound' }
+Write-Log "update failed rc=$rc launch_error=$LaunchError"
+$detail = ''
+if ($LaunchError) { $detail = "`n启动安装程序错误：$LaunchError" }
+$msg = "新版本 v$NewVer 自动安装失败（安装程序退出码 $rc）。$detail`n`n" +
+  "安装包已保留：$Installer`n日志：$Log`n安装目录：$InstallDir`n`n" +
+  '已尝试重新打开当前版本。可在软件里点「检查更新」重试，或双击上面保留的安装包手动安装。'
+Show-TopMessage 'AI批量混剪 更新失败' $msg
+if (-not (Start-App $InstallDir 'old version')) {
+  $msg2 = "当前版本也没能自动重新打开。`n`n请双击桌面「AI批量混剪」图标，" +
+    "或打开安装文件夹双击 run.bat：`n$InstallDir`n`n日志：$Log"
+  Show-TopMessage 'AI批量混剪 没能自动打开' $msg2
+  try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $InstallDir + '"') } catch {}
+}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+exit 2
+'''
+    script_text = (template
+                   .replace("__INSTALLER__", q(installer))
+                   .replace("__INSTALL_DIR__", q(install_dir))
+                   .replace("__LOG__", q(log))
+                   .replace("__READY__", q(ready))
+                   .replace("__VERSION__", q(ver))
+                   .replace("__PID__", str(pid)))
     # utf-8-sig: Windows PowerShell 5.1 靠 BOM 识别 UTF-8，否则中文路径乱码
-    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8-sig")
-    return script, log
+    script.write_text(script_text.strip() + "\r\n", encoding="utf-8-sig")
+    return script, log, ready
 
 class _DownloadWorker(QThread):
     progress = Signal(int, int, float)
@@ -2280,13 +2545,52 @@ class UpdateDownloadDialog(GlassDialog):
                 self.accept(); return
             try:
                 verify_package(self.zip_path, expected_size=int(self.total_size or 0))
-                script, _log = write_silent_install_script(self.zip_path, BASE_DIR, self.version)
-                flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-                subprocess.Popen(
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                     "-WindowStyle", "Hidden", "-File", str(script)],
-                    creationflags=flags, close_fds=True)
+                script, log_path, ready_path = write_silent_install_script(
+                    self.zip_path, BASE_DIR, self.version)
+                # 不用 CREATE_NO_WINDOW + -WindowStyle Hidden 的组合：新版窗口
+                # 容易继承隐藏状态。改用新进程组 + STARTUPINFO 隐藏辅助控制台，
+                # 辅助脚本拉起新版时明确 WindowStyle Normal 并验窗口。
+                flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                startupinfo = None
+                if sys.platform.startswith("win"):
+                    startupinfo = subprocess.STARTUPINFO()
+                    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    startupinfo.wShowWindow = 0  # SW_HIDE，只藏辅助控制台
+                ps_exe = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                          / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+                helper = subprocess.Popen(
+                    [str(ps_exe) if ps_exe.exists() else "powershell.exe",
+                     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-File", str(script)],
+                    creationflags=flags, startupinfo=startupinfo, close_fds=True)
+                # 握手：辅助脚本写出就绪标记且进程还活着，旧版才退出。
+                # 以前 Popen 一成功就 quit，脚本被拦/解析失败就“装完没后续”。
+                self.info.setText("正在启动自动安装，确认无误后软件会自动退出…")
+                deadline = time.time() + 12
+                while time.time() < deadline:
+                    if ready_path.exists() and helper.poll() is None:
+                        break
+                    if helper.poll() is not None:
+                        break
+                    QApplication.processEvents()
+                    time.sleep(0.1)
+                if not ready_path.exists() or helper.poll() is not None:
+                    rc = helper.poll()
+                    if rc is None:
+                        try:
+                            helper.terminate()
+                        except Exception:
+                            pass
+                    log_tail = ""
+                    try:
+                        log_tail = log_path.read_text(
+                            encoding="utf-8", errors="ignore")[-1200:]
+                    except OSError:
+                        pass
+                    raise RuntimeError(
+                        f"自动安装辅助进程没就绪（退出码 {rc}），旧版没有退出。"
+                        + (f"\n日志尾部：\n{log_tail}" if log_tail else
+                           f"\n日志：{log_path}"))
             except Exception as e:
                 _log_swallowed("silent_install_launch", e)
                 self.info.setText("自动安装没启动起来")
@@ -3968,7 +4272,12 @@ class Main(QMainWindow):
         self.srt_path = QLineEdit(); sb = QPushButton("选择"); sb.clicked.connect(lambda: self.pick_file(self.srt_path))
         r = QHBoxLayout(); r.addWidget(self.srt_path); r.addWidget(sb); form.addRow("字幕文件", r)
         self.subtitle = QLineEdit(); form.addRow("字幕文字", self.subtitle)
-        for _w in panel.findChildren((QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox)):
+        # PySide6 findChildren 只接受单个类型，传 tuple 会直接崩；逐个类型查并去重
+        _input_widgets = {}
+        for _t in (QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox):
+            for _w in panel.findChildren(_t):
+                _input_widgets[id(_w)] = _w
+        for _w in _input_widgets.values():
             style_glass_input(_w)
         for _w in panel.findChildren(QPushButton):
             style_glass_button(_w, "clear", "lg")
