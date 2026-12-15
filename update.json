@@ -1,13 +1,13 @@
 {
-  "latest_version": "5.90",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.90/ai-batch-editor-v5.90-setup.exe",
+  "latest_version": "5.91",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.91/ai-batch-editor-v5.91-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.90/ai-batch-editor-v5.90-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.90/ai-batch-editor-v5.90-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.90/ai-batch-editor-v5.90-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.91/ai-batch-editor-v5.91-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.91/ai-batch-editor-v5.91-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.91/ai-batch-editor-v5.91-setup.exe"
   ],
   "changelog": [
-    "修复打开闪退"
+    "登录弹窗按卡密档位显示剩余时间"
   ],
   "force_update": false,
   "min_supported_version": "5.89"
