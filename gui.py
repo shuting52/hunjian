@@ -136,7 +136,7 @@ CATS = [("全部", "all"), ("合成与混剪", "mix"), ("分割与裁剪", "spli
 
 # ---------------- 2027 新年皮肤（与卡密后台同款） ----------------
 # 深酒红→中国红渐变底（自绘：福字灯笼/梅花/烟花/金色火花/底部2027）；
-# 控件奶油金玻璃、文字深酒红；主按钮红金渐变；全软件一致。
+# 功能卡片/参数输入红底金字；主按钮红金渐变；全软件一致。
 SKIN_QSS = """
 * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif; color: #ffe9c4; }
 QMainWindow, QDialog { background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
@@ -163,13 +163,18 @@ QPushButton:checked { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #e8452c, stop:0.5 #c0272d, stop:1 #8f1220); color: #ffe9c4;
     border-color: rgba(255,217,138,245); }
 QPushButton#catBtn { border-radius: 18px; padding: 6px 18px; }
-QPushButton#cardBtn { background: #fff4dc; border: 1px solid rgba(255,205,110,235);
-    border-radius: 20px; padding: 10px; font-size: 15px; font-weight: bold; color: #5a0f14; }
-QPushButton#cardBtn:disabled { background: #e8d9bd; border-color: rgba(255,205,110,180); color: #7a3a2e; }
+QPushButton#cardBtn { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #a31621, stop:0.55 #8f1220, stop:1 #6e0a16);
+    border: 1px solid rgba(255,205,110,235);
+    border-radius: 20px; padding: 10px; font-size: 15px; font-weight: bold; color: #ffe9c4; }
+QPushButton#cardBtn:disabled { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #7a101c, stop:1 #54060f); border-color: rgba(255,205,110,160); color: rgba(255,233,196,205); }
 QPushButton#catBtn:disabled { background: #e8d9bd; color: #7a3a2e; }
-QPushButton#cardBtn:hover { background: rgba(255,250,235,248); border: 1px solid #ffd98a;
-    color: #a31621; }
-QPushButton#cardBtn:pressed { background: rgba(255,224,170,245); }
+QPushButton#cardBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #c0272d, stop:0.55 #a31621, stop:1 #800e1a);
+    border: 1px solid #ffd98a; color: #fff3d6; }
+QPushButton#cardBtn:pressed { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 #800e1a, stop:1 #54060f); color: #ffe9c4; }
 QPushButton#goBtn { font-size: 26px; padding: 18px; color: #ffe9c4; border-radius: 22px;
     border: 1px solid rgba(255,217,138,245);
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
@@ -191,17 +196,17 @@ QPushButton#loginBtn:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #f0563a, stop:0.5 #cf3238, stop:1 #a31621); }
 QPushButton#loginBtn:disabled { background: rgba(143,18,32,120); color: rgba(255,233,196,160); }
 QPushButton#eyeBtn { border-radius: 14px; padding: 4px 12px; font-size: 15px; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: #fff6e2;
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background: rgba(94,10,18,235);
     border: 1px solid rgba(255,205,110,240); border-radius: 14px; padding: 4px 12px; min-height: 26px;
-    color: #5a0f14; selection-background-color: #e8b34b; selection-color: #5a0f14; }
+    color: #ffe9c4; selection-background-color: #e8b34b; selection-color: #5a0f14; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
-    background: rgba(255,250,235,248); border-color: #ffd98a; }
+    background: rgba(122,16,26,245); border-color: #ffd98a; color: #fff3d6; }
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox::down-arrow { width: 0; height: 0; border-left: 6px solid transparent;
-    border-right: 6px solid transparent; border-top: 8px solid #c0272d; }
-QComboBox QAbstractItemView { background: rgba(255,246,226,250); border: 1px solid rgba(232,179,75,240);
-    border-radius: 12px; color: #7a1414; selection-background-color: rgba(232,179,75,200);
-    selection-color: #5a0f14; outline: none; }
+    border-right: 6px solid transparent; border-top: 8px solid #ffd98a; }
+QComboBox QAbstractItemView { background: rgba(94,10,18,250); border: 1px solid rgba(232,179,75,240);
+    border-radius: 12px; color: #ffe9c4; selection-background-color: rgba(192,39,45,235);
+    selection-color: #fff3d6; outline: none; }
 QListWidget, QTextEdit, QTableWidget { background: #fff6e2;
     border: 1px solid rgba(255,205,110,235); border-radius: 18px; padding: 6px; color: #5a0f14;
     alternate-background-color: rgba(255,236,205,200); gridline-color: rgba(192,39,45,70); }
@@ -218,7 +223,7 @@ QTabBar::tab:selected { background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 #e8452c, stop:1 #8f1220); color: #ffe9c4; border-color: rgba(255,217,138,245); }
 QCheckBox, QRadioButton { background: transparent; spacing: 6px; color: #ffe9c4; }
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
-    background: #e8d9bd; color: #7a3a2e; border-color: rgba(255,205,110,170); }
+    background: rgba(84,6,15,220); color: rgba(255,233,196,205); border-color: rgba(255,205,110,160); }
 QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: rgba(255,233,196,205); }
 QListWidget:disabled, QTextEdit:disabled, QTableWidget:disabled { background: #f3e5c8; color: #7a3a2e; }
 QCheckBox::indicator, QRadioButton::indicator { width: 18px; height: 18px; }
@@ -387,131 +392,6 @@ class GlassDialog(QDialog):
         painter = QPainter(self)
         paint_glass_bg(self, painter)
         super().paintEvent(event)
-
-def _draw_fat_fish(pa, cx, cy, size, wag):
-    """圆滚滚小肥鱼：金橙圆身、摆尾、鱼鳍、腮红、嘟嘴。wag=-1..1 尾巴摆动相位。"""
-    pa.save()
-    pa.translate(cx, cy)
-    s = size
-    # 尾巴（随 wag 摆）
-    tail = QPainterPath(QPointF(-s * 0.72, 0))
-    tail.cubicTo(QPointF(-s * 1.25, -s * 0.55 + wag * s * 0.3), QPointF(-s * 1.45, -s * 0.1 + wag * s * 0.42),
-                 QPointF(-s * 1.32, wag * s * 0.45))
-    tail.cubicTo(QPointF(-s * 1.45, s * 0.12 + wag * s * 0.42), QPointF(-s * 1.25, s * 0.55 + wag * s * 0.3),
-                 QPointF(-s * 0.72, 0))
-    pa.setBrush(QBrush(QColor(232, 120, 44, 235)))
-    pa.setPen(QPen(QColor(255, 205, 110, 200), 2))
-    pa.drawPath(tail)
-    # 背鳍
-    fin = QPainterPath(QPointF(-s * 0.25, -s * 0.62))
-    fin.cubicTo(QPointF(s * 0.05, -s * 1.05), QPointF(s * 0.4, -s * 0.95), QPointF(s * 0.45, -s * 0.6))
-    fin.cubicTo(QPointF(s * 0.1, -s * 0.48), QPointF(-s * 0.1, -s * 0.5), QPointF(-s * 0.25, -s * 0.62))
-    pa.setBrush(QBrush(QColor(240, 140, 52, 230)))
-    pa.drawPath(fin)
-    # 圆身体
-    body = QRectF(-s * 0.95, -s * 0.78, s * 1.9, s * 1.56)
-    grad = QRadialGradient(QPointF(s * 0.25, -s * 0.3), s * 1.35)
-    grad.setColorAt(0, QColor(255, 196, 92))
-    grad.setColorAt(0.6, QColor(248, 150, 56))
-    grad.setColorAt(1, QColor(224, 104, 36))
-    pa.setBrush(QBrush(grad))
-    pa.setPen(QPen(QColor(255, 217, 138), 2.4))
-    pa.drawEllipse(body)
-    # 肚皮
-    pa.setBrush(QBrush(QColor(255, 236, 200, 215)))
-    pa.setPen(Qt.NoPen)
-    pa.drawEllipse(QRectF(-s * 0.45, s * 0.08, s * 1.15, s * 0.62))
-    # 鳞片弧
-    pa.setBrush(Qt.NoBrush)
-    pa.setPen(QPen(QColor(255, 220, 150, 150), 2))
-    for fx, fy in [(-0.45, -0.35), (-0.1, -0.45), (0.25, -0.4), (-0.3, -0.05), (0.05, -0.12)]:
-        pa.drawArc(QRectF(s * fx - s * 0.16, s * fy - s * 0.16, s * 0.32, s * 0.32), 200 * 16, 140 * 16)
-    # 胸鳍（扇动）
-    flap = math.sin(wag * math.pi) * 0.25
-    pfin = QPainterPath(QPointF(-s * 0.05, s * 0.28))
-    pfin.cubicTo(QPointF(-s * 0.5, s * (0.55 + flap)), QPointF(-s * 0.55, s * (0.95 + flap)),
-                 QPointF(-s * 0.12, s * 0.82))
-    pfin.cubicTo(QPointF(s * 0.08, s * 0.6), QPointF(s * 0.1, s * 0.4), QPointF(-s * 0.05, s * 0.28))
-    pa.setBrush(QBrush(QColor(240, 140, 52, 235)))
-    pa.setPen(QPen(QColor(255, 205, 110, 200), 2))
-    pa.drawPath(pfin)
-    # 眼睛+高光、腮红、嘟嘴
-    pa.setBrush(QBrush(QColor(52, 24, 18)))
-    pa.setPen(Qt.NoPen)
-    pa.drawEllipse(QPointF(s * 0.52, -s * 0.22), s * 0.1, s * 0.12)
-    pa.setBrush(QBrush(QColor(255, 255, 255)))
-    pa.drawEllipse(QPointF(s * 0.56, -s * 0.27), s * 0.035, s * 0.04)
-    pa.setBrush(QBrush(QColor(255, 130, 140, 150)))
-    pa.drawEllipse(QPointF(s * 0.42, s * 0.08), s * 0.16, s * 0.1)
-    pa.setBrush(Qt.NoBrush)
-    pa.setPen(QPen(QColor(160, 60, 30), 3, Qt.SolidLine, Qt.RoundCap))
-    pa.drawEllipse(QPointF(s * 0.88, s * 0.08), s * 0.09, s * 0.11)
-    pa.restore()
-
-class FatFishSplash(QWidget):
-    """小肥鱼启动特效：新年背景上肥鱼慢游+吐泡泡+水波纹，约 5 秒（游 4.2 秒+结尾停顿 0.8 秒），点击/按键跳过。"""
-    finished = Signal()
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle(f"AI可视化批量剪辑 v{APP_VERSION}")
-        self.setWindowIcon(app_icon())
-        self.resize(1000, 700)
-        self._t0 = time.time()
-        self._done = False
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(16)  # ~60fps，纯 QPainter 不阻塞
-    def _tick(self):
-        if time.time() - self._t0 >= 5.0:
-            self._finish()
-        else:
-            self.update()
-    def _finish(self):
-        if self._done:
-            return
-        self._done = True
-        self._timer.stop()
-        self.finished.emit()
-        self.close()
-    def mousePressEvent(self, _event):
-        self._finish()
-    def keyPressEvent(self, _event):
-        self._finish()
-    def paintEvent(self, _event):
-        pa = QPainter(self)
-        pa.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        t = time.time() - self._t0
-        paint_newyear(pa, self.rect(), t)
-        prog = min(1.0, t / 4.2)  # 游 4.2 秒到画面中央，剩下 0.8 秒停顿展示
-        ease = 1 - (1 - prog) ** 2
-        cx = -140 + (w / 2 + 140) * ease
-        cy = h * 0.52 + math.sin(t * 2.2) * 22
-        # 水波纹
-        for i in range(4):
-            ph = (t * 0.7 + i / 4) % 1.0
-            pa.setBrush(Qt.NoBrush)
-            pa.setPen(QPen(QColor(255, 220, 150, int(175 * (1 - ph))), 3))
-            rw = 70 + ph * 240
-            pa.drawEllipse(QPointF(cx, cy + 78), rw, rw * 0.22)
-        # 泡泡（从鱼嘴冒出上升）
-        rng = random.Random(7)
-        for i in range(22):
-            bt = (t * 0.4 + i / 22) % 1.0
-            bx = cx + 92 + math.sin((t + i) * 3) * 10 + rng.uniform(-8, 8)
-            by = cy - 6 - bt * 180
-            pa.setBrush(QBrush(QColor(255, 255, 255, int(130 * (1 - bt)))))
-            pa.setPen(QPen(QColor(255, 240, 210, int(220 * (1 - bt))), 2))
-            pa.drawEllipse(QPointF(bx, by), 5 + bt * 13, 5 + bt * 13)
-        _draw_fat_fish(pa, cx, cy, 86, math.sin(t * 6))
-        pa.setPen(QColor(255, 233, 196))
-        pa.setFont(QFont("Microsoft YaHei", 30, QFont.Bold))
-        pa.drawText(QRectF(0, h * 0.68, w, 52), Qt.AlignHCenter, "AI批量混剪 · 2027")
-        pa.setFont(QFont("Microsoft YaHei", 13))
-        pa.setPen(QColor(255, 217, 138, 210))
-        pa.drawText(QRectF(0, h * 0.68 + 56, w, 30), Qt.AlignHCenter, "小肥鱼来啦，点击跳过")
-
-
 
 def apply_dark_titlebar(widget):
     """Windows 标题栏改深酒红+奶油金字（DWM，与卡密后台同款）；非 Windows/旧系统静默降级。"""
@@ -3184,12 +3064,13 @@ def main():
     app.setStyle("Fusion")  # 不用系统原生样式，避免 Windows 深色模式把底色染黑
     _pal = QPalette()
     _pal.setColor(QPalette.Window, QColor("#5e0a12")); _pal.setColor(QPalette.WindowText, QColor("#ffe9c4"))
-    _pal.setColor(QPalette.Base, QColor("#fff6e2")); _pal.setColor(QPalette.AlternateBase, QColor("#ffecce"))
-    _pal.setColor(QPalette.Text, QColor("#5a0f14")); _pal.setColor(QPalette.Button, QColor("#fff4dc"))
+    _pal.setColor(QPalette.Base, QColor("#5e0a12")); _pal.setColor(QPalette.AlternateBase, QColor("#6e0a16"))
+    _pal.setColor(QPalette.Text, QColor("#ffe9c4")); _pal.setColor(QPalette.Button, QColor("#fff4dc"))
+    _pal.setColor(QPalette.PlaceholderText, QColor("#d9b878"))
     _pal.setColor(QPalette.ButtonText, QColor("#7a1414")); _pal.setColor(QPalette.Highlight, QColor("#e8b34b"))
     _pal.setColor(QPalette.HighlightedText, QColor("#5a0f14"))
-    for _role, _c in [(QPalette.WindowText, "#ffe9c4"), (QPalette.Text, "#7a3a2e"),
-                      (QPalette.ButtonText, "#7a3a2e"), (QPalette.Base, "#f3e5c8"),
+    for _role, _c in [(QPalette.WindowText, "#ffe9c4"), (QPalette.Text, "#e6cf9f"),
+                      (QPalette.ButtonText, "#7a3a2e"), (QPalette.Base, "#54060f"),
                       (QPalette.Button, "#e8d9bd")]:
         _pal.setColor(QPalette.Disabled, _role, QColor(_c))
     app.setPalette(_pal)
@@ -3214,14 +3095,7 @@ def main():
             files = core.do_export(payload)
             print("SELFTEST", [round(core.probe(f)["duration"], 2) for f in files])
             app.quit()
-    if "--selftest" in sys.argv:
-        _start_main()
-        return
-    # 小肥鱼启动特效（与卡密后台同款约5秒，点击/按键跳过），播完再进卡密登录/主界面
-    splash = FatFishSplash()
-    app._splash = splash
-    splash.finished.connect(_start_main)
-    splash.show()
+    _start_main()  # 打开直接进卡密登录/主界面，无启动特效
     sys.exit(app.exec())
 
 
