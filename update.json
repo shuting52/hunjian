@@ -1,14 +1,14 @@
 {
-  "latest_version": "5.94",
-  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.94/ai-batch-editor-v5.94-setup.exe",
+  "latest_version": "5.95",
+  "download_url": "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.95/ai-batch-editor-v5.95-setup.exe",
   "download_urls": [
-    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.94/ai-batch-editor-v5.94-setup.exe",
-    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.94/ai-batch-editor-v5.94-setup.exe",
-    "https://github.com/shuting52/hunjian/releases/download/v5.94/ai-batch-editor-v5.94-setup.exe"
+    "https://ghfast.top/https://github.com/shuting52/hunjian/releases/download/v5.95/ai-batch-editor-v5.95-setup.exe",
+    "https://gh-proxy.com/https://github.com/shuting52/hunjian/releases/download/v5.95/ai-batch-editor-v5.95-setup.exe",
+    "https://github.com/shuting52/hunjian/releases/download/v5.95/ai-batch-editor-v5.95-setup.exe"
   ],
   "changelog": [
-    "全软件红底金字"
+    "卡密段位档位，激活弹窗显示档位"
   ],
   "force_update": false,
-  "min_supported_version": "5.93"
+  "min_supported_version": "5.94"
 }
