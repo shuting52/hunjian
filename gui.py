@@ -868,6 +868,7 @@ def style_glass_button(btn, material="clear", size="md"):
     btn.setProperty("material", material)
     btn.setProperty("glassSize", size)
     btn.setFixedHeight(BTN_H[size])
+    btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)  # 胶囊自适应宽度，不整行拉长
     btn.style().unpolish(btn); btn.style().polish(btn)
     return btn
 
@@ -898,7 +899,7 @@ class ActionButton(QPushButton):
         super().__init__(text, parent)
         self.setObjectName("actionBtn")
         self.setProperty("material", "tinted"); self.setProperty("glassSize", "xl")
-        self.setFixedHeight(BTN_H["xl"]); self.setMinimumWidth(240)
+        self.setFixedHeight(BTN_H["xl"]); self.setFixedWidth(216)  # 主按钮缩短：文案+水滴胶囊
         self.setCursor(Qt.PointingHandCursor)
         f = QFont(THEME["font"], 20); f.setBold(True); self.setFont(f)
         self._state = "idle"; self._label = text
@@ -3097,7 +3098,7 @@ class SettingsDialog(GlassDialog):
             lay.addWidget(QLabel(f"当前卡密：{_mk}"))
         def add_btn(text, fn, parent_lay=None):
             # 正常宽度居中，不再整行拉长
-            b = QPushButton(text); b.setFixedSize(280, BTN_H["md"]); b.clicked.connect(fn)
+            b = QPushButton(text); style_glass_button(b, "clear", "md"); b.clicked.connect(fn)
             row = QHBoxLayout(); row.addStretch(); row.addWidget(b); row.addStretch()
             (parent_lay or lay).addLayout(row); return b
         add_btn("检查更新", lambda: (self.accept(), win.check_update(manual=True)))
@@ -3189,7 +3190,7 @@ class SettingsDialog(GlassDialog):
         add_btn("保存剪辑偏好", self._save_edit_prefs)
         add_btn("全部恢复预设", self._reset_edit_prefs)
         lay.addStretch()
-        close = QPushButton("关闭"); close.setFixedSize(280, BTN_H["md"]); close.clicked.connect(self.accept)
+        close = QPushButton("关闭"); style_glass_button(close, "clear", "md"); close.clicked.connect(self.accept)
         _crow = QHBoxLayout(); _crow.addStretch(); _crow.addWidget(close); _crow.addStretch()
         outer.addLayout(_crow)
 
@@ -3703,7 +3704,7 @@ class LoginPage(QWidget):
         self.update_btn.clicked.connect(lambda: self.win.check_update(manual=True))
         self.login_btn = QPushButton("登录"); self.login_btn.setObjectName("loginBtn")
         style_glass_button(self.login_btn, "tinted", "lg"); self.login_btn.clicked.connect(self._activate)
-        r3.addWidget(self.unbind_btn); r3.addWidget(self.update_btn); r3.addWidget(self.login_btn, 1)
+        r3.addStretch(1); r3.addWidget(self.unbind_btn); r3.addWidget(self.update_btn); r3.addWidget(self.login_btn); r3.addStretch(1)
         lay.addLayout(r3)
         tier = QLabel("段位档位：青铜·15分钟试用 / 白银·1小时体验 / 黄金·1天 / 铂金·1个月 / "
                       "钻石·1季度 / 星耀·1年 / 王者·永久，按需购买；到期后输入续费的新卡密即可继续使用。")
@@ -4313,9 +4314,9 @@ class Main(QMainWindow):
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
         self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn"); style_glass_button(self.renew_btn, "tinted", "lg")
         self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
-        vb = QVBoxLayout(); vb.setSpacing(GLASS_GAP); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.renew_btn)
+        vb = QVBoxLayout(); vb.setSpacing(10); vb.addWidget(go, 0, Qt.AlignHCenter); vb.addWidget(stopb, 0, Qt.AlignHCenter); vb.addWidget(unbindb, 0, Qt.AlignHCenter); vb.addWidget(self.renew_btn, 0, Qt.AlignHCenter)
         ob2 = QPushButton("打开输出文件夹"); style_glass_button(ob2, "clear", "md")
-        ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
+        ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2, 0, Qt.AlignHCenter)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
         self.ui_mode = load_ui_mode()
