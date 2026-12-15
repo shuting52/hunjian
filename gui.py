@@ -2293,10 +2293,10 @@ class Main(QMainWindow):
                 return "卡密：永久有效"
             rem = info["remaining_seconds"]
             if rem is None:
-                return "卡密到期：" + (str(info["expires"]) if info["expires"] else "未登录")
+                return "卡密到期：" + (_server_time_txt(info["expires"]) if info["expires"] else "未登录")
             if rem <= 0:
                 return "卡密已到期，请续费"
-            return f"卡密到期：{info['expires']}（剩{format_remaining(rem)}）"
+            return f"卡密到期：{_server_time_txt(info['expires'])}（剩{format_remaining(rem)}）"
         except Exception:
             return "卡密到期："
     def _refresh_lic_label(self):
@@ -2509,9 +2509,7 @@ class ActivationDialog(GlassDialog):
         if ok:
             lic_file().write_text(key, encoding="utf-8")
             _save_license_state(info)
-            exp_txt = "永久有效" if info.get("permanent") else info.get("expires", "")
-            tier_txt = f"\n卡密档位:{info.get('tier', '')}" if info.get("tier") else ""
-            QMessageBox.information(self, "信息", f"登陆成功!{tier_txt}\n卡密创建时间:{info.get('created', '')}\n卡密激活时间:{info.get('activated', '')}\n卡密过期时间:{exp_txt}\n解绑扣除:3600秒\n最多解绑次数: 每月10\n已解绑次数:{info.get('unbind_count', 0)}")
+            QMessageBox.information(self, "信息", license_success_text(info))
             self.accept()
         else:
             self._warn(info.get("error") or info if isinstance(info, dict) else info)
@@ -2542,6 +2540,76 @@ def format_remaining(sec):
     if sec >= 60:
         return f"{sec // 60}分钟"
     return f"{sec}秒"
+
+TIER_LABELS_CN = {"hour": "1小时", "day": "1天", "month": "1个月",
+                  "quarter": "1季度", "year": "1年", "forever": "永久", "custom": "自定义"}
+
+def _server_time_txt(v):
+    """服务器时间是 UTC 字符串（worker fmt 用 toISOString），转本地时间显示。"""
+    if v in (None, "", "永久"):
+        return str(v or "")
+    try:
+        from datetime import datetime, timezone
+        if isinstance(v, (int, float)) or str(v).strip().replace(".", "", 1).isdigit():
+            ts = float(v); ts = ts / 1000 if ts > 1e12 else ts
+            return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+        txt = str(v).strip().replace("T", " ").replace("Z", "+00:00")
+        dt = datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(v)
+
+def _remaining_seconds_of(info):
+    if info.get("permanent"):
+        return None
+    rem = info.get("remaining_seconds")
+    try:
+        if rem is not None:
+            return max(0.0, float(rem))
+    except Exception:
+        pass
+    exp = info.get("expires", "")
+    if exp and exp != "永久":
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(str(exp).strip().replace("T", " ").replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, dt.timestamp() - time.time())
+        except Exception:
+            return None
+    return None
+
+def license_success_text(info):
+    """按卡密实际情况拼登录成功文案：档位中文、剩余实时算、时间转本地。"""
+    info = info or {}
+    tier = str(info.get("tier") or "")
+    label = str(info.get("tier_label") or "").strip()
+    if not label or label == tier:
+        label = TIER_LABELS_CN.get(tier, label or tier)
+    if tier == "custom" and info.get("duration_seconds"):
+        label = f"自定义（{format_remaining(info['duration_seconds'])}）"
+    permanent = bool(info.get("permanent")) or tier == "forever"
+    rem = _remaining_seconds_of(info)
+    if permanent:
+        rem_txt, exp_txt = "永久有效", "永久有效"
+    else:
+        rem_txt = format_remaining(rem) if rem is not None else "以服务器为准"
+        if rem is not None and rem <= 0:
+            rem_txt = "已到期"
+        exp_txt = _server_time_txt(info.get("expires", "")) or "—"
+    lines = ["登录成功！"]
+    if label:
+        lines.append(f"卡密档位：{label}")
+    lines.append(f"剩余时间：{rem_txt}")
+    lines.append(f"卡密创建时间：{_server_time_txt(info.get('created', '')) or '—'}")
+    lines.append(f"卡密激活时间：{_server_time_txt(info.get('activated', '')) or '未激活'}")
+    lines.append(f"卡密过期时间：{exp_txt}")
+    # 服务器只返回 unbind_count，没有解绑扣除/每月上限字段，不写死假数
+    lines.append(f"已解绑次数：{info.get('unbind_count', 0)}")
+    return "\n".join(lines)
 
 def license_info_from_state(st):
     """统一卡密信息：优先服务端 tier/remaining_seconds/permanent，缺失用 expires 推算。"""
