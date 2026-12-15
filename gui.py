@@ -2285,6 +2285,9 @@ class Main(QMainWindow):
         self.kind, self.value, self.opname = "mode", "batch_mix", "简易混剪"
         self.worker = None
         self._update_worker = None
+        self._lic_locked = False
+        self._lic_lock_reason = ""
+        self._lic_prompting = False
         self.build()
         # 启动后异步检测更新，不卡界面；失败静默跳过
         QTimer.singleShot(800, lambda: self.check_update(manual=False))
@@ -2390,6 +2393,7 @@ class Main(QMainWindow):
         tabs.addStretch(); lay.addLayout(tabs)
         self.card_box = QWidget(); self.card_grid = QGridLayout(self.card_box)
         sc = QScrollArea(); sc.setWidgetResizable(True); sc.setWidget(self.card_box); sc.setMaximumHeight(300)
+        self.card_scroll = sc
         sc.viewport().setAutoFillBackground(False); sc.viewport().setStyleSheet("background: transparent;")
         lay.addWidget(sc)
         self.set_cat("all")
@@ -2401,8 +2405,8 @@ class Main(QMainWindow):
         row.addWidget(self.folder_edit); row.addWidget(pick); left.addLayout(row)
         self.listw = QListWidget(); self.listw.setSelectionMode(QListWidget.ExtendedSelection); left.addWidget(self.listw)
         brow = QHBoxLayout()
-        delb = QPushButton("删除选中"); delb.clicked.connect(self.delete_selected)
-        clearb = QPushButton("清空列表"); clearb.clicked.connect(self.clear_items)
+        delb = QPushButton("删除选中"); delb.clicked.connect(self.delete_selected); self.del_btn = delb
+        clearb = QPushButton("清空列表"); clearb.clicked.connect(self.clear_items); self.clear_btn = clearb
         brow.addWidget(delb); brow.addWidget(clearb); brow.addStretch(); left.addLayout(brow)
         mid.addLayout(left, 2)
         right = QScrollArea(); right.setWidgetResizable(True); right.setMinimumWidth(430)
@@ -2490,17 +2494,19 @@ class Main(QMainWindow):
         go = QPushButton("开始工作"); go.setObjectName("goBtn")
         go.clicked.connect(self.start_export); self.go_btn = go
         stopb = QPushButton("停止工作"); stopb.setObjectName("stopBtn")
-        unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind)
+        unbindb = QPushButton("设备解绑"); unbindb.clicked.connect(self.device_unbind); self.unbind_btn = unbindb
         self.lic_label = QLabel(self._lic_text())
         stopb.setEnabled(False); stopb.clicked.connect(self.stop_work); self.stop_btn = stopb
-        vb = QVBoxLayout(); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label)
-        ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); vb.addWidget(ob2)
+        self.renew_btn = QPushButton("立即续费 / 输入新卡密"); self.renew_btn.setObjectName("loginBtn")
+        self.renew_btn.clicked.connect(self._renew_from_main); self.renew_btn.setVisible(False)
+        vb = QVBoxLayout(); vb.addWidget(go); vb.addWidget(stopb); vb.addWidget(unbindb); vb.addWidget(self.lic_label); vb.addWidget(self.renew_btn)
+        ob2 = QPushButton("打开输出文件夹"); ob2.clicked.connect(self.open_out); self.open_out_btn = ob2; vb.addWidget(ob2)
         bottom.addLayout(vb)
         lay.addLayout(bottom)
         self.ui_mode = load_ui_mode()
         self.apply_ui_mode(self.ui_mode)
         QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.pick_folder)
-        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(lambda: TimelineDialog(self).exec())
+        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(lambda: None if self._lic_guard() else TimelineDialog(self).exec())
         QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self.start_export)
         QShortcut(QKeySequence("Escape"), self).activated.connect(self.stop_work)
         for _i, (_n, _c) in enumerate(CATS[:7]):
@@ -2511,6 +2517,8 @@ class Main(QMainWindow):
             event.ignore(); return True
         return super().eventFilter(obj, event)
     def set_cat(self, cat):
+        if getattr(self, "_lic_locked", False):
+            self._lic_guard(); return
         for c, b in self.cat_btns: b.setChecked(c == cat)
         while self.card_grid.count():
             w = self.card_grid.takeAt(0).widget()
@@ -2528,6 +2536,7 @@ class Main(QMainWindow):
             b.clicked.connect(lambda _, k=kind, v=value, n=name: self.set_func(k, v, n))
             self.card_grid.addWidget(b, i // 4, i % 4)
     def set_func(self, kind, value, name):
+        if self._lic_guard(): return
         self.func = name
         mix_cards = {"简易混剪": {}, "无序混剪与合成": {"front_n": 0}, "有序混剪与合成": {"tm_all": True, "front_n": 99}}
         if name == "替换插入混剪":
@@ -2541,6 +2550,8 @@ class Main(QMainWindow):
         ModuleDialog(self, name, kind, value).exec()
 
     def apply_ui_mode(self, mode):
+        if getattr(self, "_lic_locked", False) and hasattr(self, "simple_btn"):
+            self._lic_guard(); return
         self.ui_mode = mode; save_ui_mode(mode)
         self.simple_btn.setChecked(mode == "simple")
         self.full_btn.setChecked(mode == "full")
@@ -2550,6 +2561,7 @@ class Main(QMainWindow):
             b.setVisible(not simple)
         self.set_cat("all")
     def start_tutorial(self, force=False):
+        if self._lic_guard(): return
         if getattr(self, "_tutorial", None) is not None:
             return
         if not force and tutorial_done():
@@ -2570,6 +2582,85 @@ class Main(QMainWindow):
             return f"卡密到期：{_server_time_txt(info['expires'])}（剩{format_remaining(rem)}）"
         except Exception:
             return "卡密到期："
+    # ---------------- 卡密到期锁定 ----------------
+    def _lic_expired_now(self):
+        info = license_info_from_state(load_state())
+        if info["permanent"]:
+            return False
+        rem = info["remaining_seconds"]
+        return rem is not None and rem <= 0
+    def _lic_guard(self):
+        """已锁定时拦截功能入口并弹续费；返回 True 表示已拦截。"""
+        if not getattr(self, "_lic_locked", False):
+            return False
+        self._prompt_lic_locked()
+        return True
+    def _lockable_widgets(self):
+        ws = [getattr(self, n, None) for n in (
+            "tutorial_btn", "simple_btn", "full_btn", "settings_btn", "card_scroll",
+            "folder_edit", "pick_btn", "listw", "del_btn", "clear_btn", "right_panel",
+            "go_btn", "stop_btn", "unbind_btn", "open_out_btn")]
+        ws += [b for _c, b in getattr(self, "cat_btns", [])]
+        ws += list(getattr(self, "card_btns", {}).values())
+        return [w for w in ws if w is not None]
+    def _set_lic_locked(self, locked, reason="", prompt=True):
+        was = getattr(self, "_lic_locked", False)
+        self._lic_locked = locked
+        if locked and reason:
+            self._lic_lock_reason = reason
+        if not locked:
+            self._lic_lock_reason = ""
+        for w in self._lockable_widgets():
+            w.setEnabled(not locked)
+        if not locked:
+            # 解锁后恢复工作按钮的真实状态
+            running = getattr(self, "worker", None) is not None and self.worker.isRunning()
+            self.go_btn.setEnabled(not running)
+            self.go_btn.setText("工作中…" if running else "开始工作")
+            self.stop_btn.setEnabled(running)
+        # 只保留：续费/输入新卡密、检查更新、退出（关窗口）
+        if hasattr(self, "renew_btn"):
+            self.renew_btn.setVisible(locked)
+        if hasattr(self, "update_btn"):
+            self.update_btn.setEnabled(True)
+        if locked:
+            if getattr(self, "worker", None) is not None and self.worker.isRunning():
+                self.worker.request_stop()
+            # 关掉已打开的功能弹窗，续费/激活/更新弹窗保留
+            if getattr(self, "_tutorial", None) is not None:
+                self._tutorial.close(); self._tutorial = None
+            for w in QApplication.topLevelWidgets():
+                if isinstance(w, QDialog) and w.isVisible() and type(w).__name__ not in (
+                        "RenewDialog", "ActivationDialog", "UpdateDownloadDialog"):
+                    w.reject()
+            if hasattr(self, "status_label"):
+                self.status_label.setText("卡密已到期，功能已锁定，请续费")
+            if prompt and not was:
+                QTimer.singleShot(0, self._prompt_lic_locked)
+    def _prompt_lic_locked(self):
+        if not self._lic_locked or self._lic_prompting:
+            return
+        self._lic_prompting = True
+        try:
+            box = QMessageBox(self); box.setWindowTitle("卡密已到期")
+            reason = self._lic_lock_reason or "卡密已到期，软件功能已锁定。"
+            box.setText(f"{reason}\n请续费或输入新卡密后继续使用；也可以检查更新或退出软件。")
+            b_new = box.addButton("立即续费 / 输入新卡密", QMessageBox.AcceptRole)
+            b_exit = box.addButton("退出软件", QMessageBox.RejectRole)
+            box.setDefaultButton(b_new)
+            box.exec()
+            if box.clickedButton() is b_exit:
+                QApplication.quit(); return
+            if box.clickedButton() is b_new:
+                self._renew_from_main()
+        finally:
+            self._lic_prompting = False
+    def _renew_from_main(self):
+        if RenewDialog(self).exec() == QDialog.Accepted:
+            self._lic_warned.clear()
+            if not self._lic_expired_now():
+                self._set_lic_locked(False)
+            self._refresh_lic_label()
     def _refresh_lic_label(self):
         try:
             self.lic_label.setText(self._lic_text())
@@ -2591,6 +2682,10 @@ class Main(QMainWindow):
                 self.setWindowTitle(title)
             level = expiry_level(info["remaining_seconds"], info["permanent"])
             self.lic_label.setStyleSheet("color:#ffd98a;font-weight:bold" if level in ("warn3", "day", "hour", "expired") else "")
+            if level == "expired":
+                self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
+            elif self._lic_locked and not self._lic_expired_now():
+                self._set_lic_locked(False)
         except Exception:
             pass
     def _lic_periodic_check(self):
@@ -2605,6 +2700,11 @@ class Main(QMainWindow):
             self._refresh_lic_label()
             li = license_info_from_state(load_state())
             level = expiry_level(li["remaining_seconds"], li["permanent"])
+            if level == "expired":
+                self._set_lic_locked(True, "卡密已到期，软件功能已锁定。")
+                return
+            if self._lic_locked:
+                self._set_lic_locked(False)
             if level in ("warn3", "day", "hour") and level not in self._lic_warned:
                 self._lic_warned.add(level)
                 ExpiryWarnDialog(self, level, li).exec()
@@ -2612,18 +2712,17 @@ class Main(QMainWindow):
             return
         err = str(info.get("error") or info) if isinstance(info, dict) else str(info)
         if "过期" in err or "到期" in err or "禁用" in err:
-            box = QMessageBox(self); box.setWindowTitle("卡密已到期")
-            box.setText("卡密已到期，软件将停止使用。\n请先保存正在进行的工作，然后输入新卡密续费，或退出软件。")
-            b_new = box.addButton("输入新卡密", QMessageBox.AcceptRole)
-            b_exit = box.addButton("退出软件", QMessageBox.RejectRole)
-            box.exec()
-            if box.clickedButton() is b_new:
-                dlg = ActivationDialog("卡密已到期，请输入续费的新卡密激活。")
-                if dlg.exec() == QDialog.Accepted:
-                    self._lic_warned.clear(); self._refresh_lic_label(); return
-            QApplication.quit()
-        # 网络失败等不打扰，下一周期再查
+            self._refresh_lic_label()
+            self._set_lic_locked(True, "卡密已到期或已被禁用，软件功能已锁定。")
+            return
+        # 网络失败：离线宽限（7天）内可用，宽限过锁定；永久卡不受影响
+        st = load_state()
+        li = license_info_from_state(st)
+        if not li["permanent"] and time.time() - float(st.get("last_check") or 0) > 7 * 86400:
+            self._set_lic_locked(True, "离线宽限已过，无法验证卡密，软件功能已锁定。请联网后输入新卡密或重新验证。")
+        # 宽限内不打扰，下一周期再查
     def device_unbind(self):
+        if self._lic_guard(): return
         f = lic_file(); key = f.read_text(encoding="utf-8").strip() if f.exists() else ""
         if not key:
             QMessageBox.information(self, "信息", "本机没有已登录的卡密"); return
@@ -2645,6 +2744,7 @@ class Main(QMainWindow):
             panel.on_log(t)
 
     def pick_folder(self):
+        if self._lic_guard(): return
         d = QFileDialog.getExistingDirectory(self, "选择素材文件夹")
         if not d: return
         self.folder_edit.setText(d)
@@ -2660,6 +2760,7 @@ class Main(QMainWindow):
             self.listw.addItem(f"{it.get('name') or os.path.basename(it.get('path',''))}　{dur:.1f}秒")
         self.log(f"导入完成：{len(items)} 条素材")
     def delete_selected(self):
+        if self._lic_guard(): return
         rows = sorted({self.listw.row(i) for i in self.listw.selectedItems()}, reverse=True)
         if not rows: self.log("先点选要删除的视频"); return
         for r in rows:
@@ -2667,17 +2768,22 @@ class Main(QMainWindow):
             if 0 <= r < len(self.items): self.items.pop(r)
         self.log(f"已删除 {len(rows)} 条，还剩 {len(self.items)} 条素材")
     def clear_items(self):
+        if self._lic_guard(): return
         self.items = []; self.listw.clear(); self.log("素材列表已清空")
     def pick_dir(self, edit):
+        if self._lic_guard(): return
         d = QFileDialog.getExistingDirectory(self, "选择目录")
         if d: edit.setText(d)
     def pick_outdir(self):
+        if self._lic_guard(): return
         d = QFileDialog.getExistingDirectory(self, "选择保存目录")
         if d: self.outdir.setText(d)
     def pick_file(self, edit):
+        if self._lic_guard(): return
         f, _ = QFileDialog.getOpenFileName(self, "选择文件")
         if f: edit.setText(f)
     def open_out(self):
+        if self._lic_guard(): return
         d = self.outdir.text().strip() or str(core.OUT)
         os.makedirs(d, exist_ok=True)
         if sys.platform.startswith("win"): os.startfile(d)
@@ -2702,6 +2808,7 @@ class Main(QMainWindow):
         if self.kind == "op": o["op"] = self.value
         return o
     def start_export(self):
+        if self._lic_guard(): return
         if not self.items and self.value not in ("image_to_video", "text_video"):
             QMessageBox.warning(self, "提示", "先选择文件夹导入素材"); return
         payload = {"items": [{"path": x["path"], "segments": x.get("segments")} for x in self.items], "options": self.options()}
@@ -2720,19 +2827,19 @@ class Main(QMainWindow):
             self.worker.request_stop(); self.stop_btn.setEnabled(False); self.log("正在停止…")
     def export_stopped(self):
         if self.sender() is not getattr(self, "worker", None): return
-        self.go_btn.setEnabled(True); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
         self.status_label.setText("已停止"); self.progress.setVisible(False)
         if getattr(self, "_progress_panel", None) is not None:
             self._progress_panel.finish_msg("已停下来，剪到一半的不会保留")
         self.log("已停止工作")
     def export_done(self, files):
-        self.go_btn.setEnabled(True); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
         self.status_label.setText("导出完成"); self.progress.setVisible(False)
         if getattr(self, "_progress_panel", None) is not None:
             self._progress_panel.finish_ok(files)
         self.log(f"导出完成，共 {len(files)} 个文件")
     def failed(self, e):
-        self.go_btn.setEnabled(True); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
+        self.go_btn.setEnabled(not self._lic_locked); self.go_btn.setText("开始工作"); self.stop_btn.setEnabled(False)
         self.status_label.setText("导出失败"); self.progress.setVisible(False)
         if getattr(self, "_progress_panel", None) is not None:
             self._progress_panel.finish_msg("这次没剪成，看看日志里写的原因")
@@ -3060,6 +3167,9 @@ def check_license():
         ok, info = license_core.check_key(lic_file().read_text(encoding="utf-8").strip())
         if ok:
             _save_license_state(info)
+            li = license_info_from_state(load_state())
+            if expiry_level(li["remaining_seconds"], li["permanent"]) == "expired":
+                return None
             return "永久有效" if info.get("permanent") else (info.get("expires", "已登录") or "已登录")
         return None
     return None
