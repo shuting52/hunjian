@@ -24,7 +24,7 @@ class _DynDir:
 CACHE = _DynDir("CACHE"); OUT = _DynDir("OUT"); TMP = _DynDir("TMP")
 run = _app.run; probe = _app.probe
 
-CORE_VERSION = "5.93c"
+CORE_VERSION = "5.94c"
 
 # ---------------- 词表（通用带货口径，不绑定单一产品） ----------------
 PRICE_WORDS = ["价格", "什么价", "价位", "到手价", "到手", "券后", "优惠", "划算",
