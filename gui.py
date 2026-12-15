@@ -41,7 +41,7 @@ from PySide6.QtGui import (QDesktopServices, QIcon, QPixmap, QImage, QPainter, Q
     QShortcut, QKeySequence, QPalette, QLinearGradient, QRadialGradient, QFont, QBrush)
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QComboBox,
+    QGridLayout, QPushButton, QLabel, QLineEdit, QListWidget, QTextEdit, QPlainTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea, QGroupBox, QFormLayout,
     QMessageBox, QTabWidget, QDialog, QRadioButton, QButtonGroup, QProgressBar, QFrame,
     QTableWidget, QTableWidgetItem, QListWidgetItem, QStackedWidget)
